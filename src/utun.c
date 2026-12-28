@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "legacy_tun.h"
+#include "legacy_ipv6.h"
 #ifdef __APPLE__
 #include <sys/socket.h>
 #include <sys/ioctl.h>
@@ -86,9 +87,24 @@ int legacy_tun_send(int fd,const uint8_t *packet,size_t len){
     memcpy(b,&family,4);memcpy(b+4,packet,len);
     return write(fd,b,len+4)==(ssize_t)(len+4)?0:-1;
 }
+int legacy_tun_recv_any(int fd,uint8_t *packet,size_t max){
+    uint8_t frame[1284];ssize_t n=read(fd,frame,sizeof(frame));if(n<=4)return -1;
+    uint32_t family;memcpy(&family,frame,4);family=ntohl(family);
+    if(family==AF_INET6)return legacy_ipv6_utun_decode(frame,(size_t)n,packet,max);
+    if(family!=AF_INET||n-4>(ssize_t)max||frame[4]>>4!=4)return -1;
+    memcpy(packet,frame+4,n-4);return (int)n-4;
+}
+int legacy_tun_send_any(int fd,const uint8_t *packet,size_t len){
+    if(!len)return -1;
+    if(packet[0]>>4==4)return legacy_tun_send(fd,packet,len);
+    uint8_t frame[1284];int n=legacy_ipv6_utun_encode(packet,len,frame,sizeof(frame));
+    return n>0&&write(fd,frame,n)==(ssize_t)n?0:-1;
+}
 #else
 int probe_utun(void) {fprintf(stderr,"utun probe requires Darwin/iOS.\n");return 1;}
 int legacy_utun_open(const char *src,const char *dst,char *name,size_t cap){(void)src;(void)dst;(void)name;(void)cap;return -1;}
 int legacy_tun_recv(int fd,uint8_t*p,size_t n){(void)fd;(void)p;(void)n;return -1;}
 int legacy_tun_send(int fd,const uint8_t*p,size_t n){(void)fd;(void)p;(void)n;return -1;}
+int legacy_tun_recv_any(int fd,uint8_t*p,size_t n){(void)fd;(void)p;(void)n;return -1;}
+int legacy_tun_send_any(int fd,const uint8_t*p,size_t n){(void)fd;(void)p;(void)n;return -1;}
 #endif

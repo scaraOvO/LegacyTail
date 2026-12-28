@@ -7,6 +7,8 @@
 #include "cJSON.h"
 #include "legacy_ping.h"
 #include "legacy_mesh.h"
+#include "legacy_dns.h"
+#include <arpa/inet.h>
 #include "legacy_disco.h"
 #include <sys/select.h>
 #include <sys/types.h>
@@ -201,13 +203,13 @@ static int request(Conn *c,const char *path,const char *host,const char *body,ui
     }
 failed:free(out);return -1;
 }
-typedef struct {Conn *c;const char *host;char nodekey[80];char discokey[80];const cJSON *initial;} RegionUpdate;
+typedef struct {Conn *c;const char *host;char nodekey[80];char discokey[80];const cJSON *initial;uint32_t next_stream;} RegionUpdate;
 static int same_field(const cJSON*a,const cJSON*b,const char*name){
     const cJSON*x=cJSON_GetObjectItemCaseSensitive(a,name),*y=cJSON_GetObjectItemCaseSensitive(b,name);
     if(!x&&!y)return 1;if(!x||!y)return 0;return cJSON_Compare(x,y,1);
 }
 static int changed_node(const cJSON *a,const cJSON *b){
-    const char*fields[]={"Key","Addresses","HomeDERP","DERP","Expired","KeyExpiry"};
+    const char*fields[]={"Key","Addresses","HomeDERP","DERP","Expired","KeyExpiry","AllowedIPs","PrimaryRoutes","Name"};
     if(!a||!b)return 1;
     for(unsigned i=0;i<sizeof(fields)/sizeof(fields[0]);i++)if(!same_field(a,b,fields[i]))return 1;
     return 0;
@@ -222,8 +224,8 @@ static const cJSON *find_peer_id(const cJSON*map,const cJSON*id){
 static int route_map_changed(const cJSON *initial,const cJSON *j){
     if(!cJSON_IsObject(j))return 1;
     const cJSON *v=cJSON_GetObjectItemCaseSensitive(j,"TKAInfo");if(v&&!cJSON_IsNull(v))return 1;
-    const char *policy[]={"DERPMap","PacketFilter","PacketFilters"};
-    for(unsigned i=0;i<3;i++){v=cJSON_GetObjectItemCaseSensitive(j,policy[i]);if(v&&!cJSON_IsNull(v)&&!same_field(initial,j,policy[i]))return 1;}
+    const char *policy[]={"DERPMap","PacketFilter","PacketFilters","DNSConfig"};
+    for(unsigned i=0;i<sizeof(policy)/sizeof(policy[0]);i++){v=cJSON_GetObjectItemCaseSensitive(j,policy[i]);if(v&&!cJSON_IsNull(v)&&!same_field(initial,j,policy[i]))return 1;}
     v=cJSON_GetObjectItemCaseSensitive(j,"Node");if(v&&!cJSON_IsNull(v)&&changed_node(cJSON_GetObjectItemCaseSensitive(initial,"Node"),v))return 1;
     v=cJSON_GetObjectItemCaseSensitive(j,"PeersRemoved");if(cJSON_GetArraySize(v)>0)return 1;
     v=cJSON_GetObjectItemCaseSensitive(j,"Peers");if(v&&!cJSON_IsNull(v)&&!same_field(initial,j,"Peers"))return 1;
@@ -232,17 +234,30 @@ static int route_map_changed(const cJSON *initial,const cJSON *j){
         if(changed_node(old,p)||!same_field(old,p,"DiscoKey"))return 1;
     }
     cJSON_ArrayForEach(p,cJSON_GetObjectItemCaseSensitive(j,"PeersChangedPatch")){
-        const char*fields[]={"Key","DERPRegion","KeyExpiry","NodeKeySignature","DiscoKey"};
+        const char*fields[]={"Key","DERPRegion","KeyExpiry","NodeKeySignature","DiscoKey","AllowedIPs","PrimaryRoutes","Addresses","Name"};
         for(unsigned i=0;i<sizeof(fields)/sizeof(fields[0]);i++){v=cJSON_GetObjectItemCaseSensitive(p,fields[i]);if(v&&!cJSON_IsNull(v))return 1;}
     }
     return 0;
+}
+static void update_endpoints(const cJSON *initial,const cJSON *j){
+    const cJSON *p=NULL;
+    cJSON_ArrayForEach(p,cJSON_GetObjectItemCaseSensitive(j,"PeersChanged")){
+        cJSON *old=(cJSON*)find_peer_id(initial,cJSON_GetObjectItemCaseSensitive(p,"ID"));
+        const cJSON *e=cJSON_GetObjectItemCaseSensitive(p,"Endpoints");
+        if(old&&cJSON_IsArray(e)){cJSON *copy=cJSON_Duplicate(e,1);if(copy){cJSON_DeleteItemFromObjectCaseSensitive(old,"Endpoints");cJSON_AddItemToObject(old,"Endpoints",copy);}}
+    }
+    cJSON_ArrayForEach(p,cJSON_GetObjectItemCaseSensitive(j,"PeersChangedPatch")){
+        cJSON *old=(cJSON*)find_peer_id(initial,cJSON_GetObjectItemCaseSensitive(p,"NodeID"));
+        const cJSON *e=cJSON_GetObjectItemCaseSensitive(p,"Endpoints");
+        if(old&&cJSON_IsArray(e)){cJSON *copy=cJSON_Duplicate(e,1);if(copy){cJSON_DeleteItemFromObjectCaseSensitive(old,"Endpoints");cJSON_AddItemToObject(old,"Endpoints",copy);}}
+    }
 }
 static int process_updates(RegionUpdate*u){
     Conn*c=u->c;if(c->updates_closed)return 1;
     while(c->updates_len>=4){uint32_t n=le32(c->updates);
         if(!n||n>CAP-4)return 1;
         if(c->updates_len<n+4)return 0;
-        cJSON*j=cJSON_ParseWithLength((char*)c->updates+4,n);int changed=route_map_changed(u->initial,j);cJSON_Delete(j);
+        cJSON*j=cJSON_ParseWithLength((char*)c->updates+4,n);int changed=route_map_changed(u->initial,j);if(!changed)update_endpoints(u->initial,j);cJSON_Delete(j);
         if(changed)return 1;
         memmove(c->updates,c->updates+4+n,c->updates_len-4-n);c->updates_len-=4+n;
     }return 0;
@@ -271,19 +286,23 @@ static int control_pump(void *arg){
     }
     return 0;
 }
-static int advertise_region(void *ctx,int region){
+static int advertise_direct(void *ctx,int region,const LegacyEndpoints *endpoints){
     RegionUpdate *u=ctx;cJSON *m=cJSON_CreateObject();cJSON_AddNumberToObject(m,"Version",PROTO);
     cJSON_AddStringToObject(m,"NodeKey",u->nodekey);cJSON_AddStringToObject(m,"DiscoKey",u->discokey);
     cJSON_AddBoolToObject(m,"Stream",0);cJSON_AddBoolToObject(m,"OmitPeers",1);
+    if(endpoints){cJSON *ep=cJSON_AddArrayToObject(m,"Endpoints"),*types=cJSON_AddArrayToObject(m,"EndpointTypes");
+        for(unsigned i=0;i<endpoints->count;i++){char addr[32];snprintf(addr,sizeof(addr),"%s:%u",inet_ntoa(endpoints->addr[i].sin_addr),ntohs(endpoints->addr[i].sin_port));
+            cJSON_AddItemToArray(ep,cJSON_CreateString(addr));cJSON_AddItemToArray(types,cJSON_CreateNumber(0));}}
     cJSON_AddStringToObject(m,"Compress","");hostinfo(m);
     cJSON *info=cJSON_GetObjectItemCaseSensitive(m,"Hostinfo");
     cJSON *net=cJSON_AddObjectToObject(info,"NetInfo");cJSON_AddNumberToObject(net,"PreferredDERP",region);
     char *body=cJSON_PrintUnformatted(m);cJSON_Delete(m);if(!body)return -1;
-    char *res=NULL;size_t size=0;int r=request(u->c,"/machine/map",u->host,body,5,&res,&size);free(body);free(res);
+    char *res=NULL;size_t size=0;int r=request(u->c,"/machine/map",u->host,body,(u->next_stream?u->next_stream:5),&res,&size);u->next_stream=(u->next_stream?u->next_stream:5)+2;free(body);free(res);
     if(!r)printf("Advertised preferred DERP region %d to coordinator.\n",region);
     return r;
 }
-static int reg(Conn *c,const char *host,const uint8_t *node,const uint8_t *challenge,int has,const char *target,int derp_only,int tun_mode,int mesh_mode){
+static int advertise_region(void *ctx,int region){return advertise_direct(ctx,region,NULL);}
+static int reg(Conn *c,const char *host,const uint8_t *node,const uint8_t *challenge,int has,const char *target,int derp_only,int tun_mode,int mesh_mode,const LegacyMeshOptions *opts){
     uint8_t pub[32];char h[65],key[80];x25519_base(pub,node,1);hex(pub,h);snprintf(key,sizeof(key),"nodekey:%s",h);
     cJSON *root=cJSON_CreateObject();cJSON_AddNumberToObject(root,"Version",PROTO);cJSON_AddStringToObject(root,"NodeKey",key);
     hostinfo(root);
@@ -340,7 +359,7 @@ static int reg(Conn *c,const char *host,const uint8_t *node,const uint8_t *chall
                             update.initial=map;
                             size_t next=pos+4+n;
                             if(next<size&&updates_append(c,(uint8_t*)response+next,size-next))r=-1;
-                            else r=legacy_mesh_run(map,node,advertise_region,control_pump,&update);
+                            else r=legacy_mesh_run(map,node,advertise_direct,control_pump,&update,opts);
                         }else if(target&&found)r=legacy_ping_map(map,node,target,derp_only,tun_mode,advertise_region,&update);
                         cJSON_Delete(map);break;
                     }
@@ -356,10 +375,31 @@ static int reg(Conn *c,const char *host,const uint8_t *node,const uint8_t *chall
 }
 static void mesh_stop(int sig){(void)sig;legacy_mesh_stopping=1;}
 int main(int argc,char **argv){
+    setvbuf(stdout,NULL,_IOLBF,0);
     signal(SIGPIPE,SIG_IGN);
+    if(argc>=2&&!strcmp(argv[1],"resolve")){
+        if(argc!=4&&argc!=5)return 2;
+        char *end=NULL;unsigned long port=strtoul(argv[2],&end,10);
+        if(!end||*end||!port||port>65535)return 2;
+        return legacy_dns_query_cli((unsigned)port,argv[3],argc==5?argv[4]:"A")?1:0;
+    }
     if(argc==2&&!strcmp(argv[1],"utun-probe"))return probe_utun();
-    if(argc<2|| (strcmp(argv[1],"probe")&&strcmp(argv[1],"register")&&strcmp(argv[1],"ping")&&strcmp(argv[1],"ping-derp")&&strcmp(argv[1],"up-derp")&&strcmp(argv[1],"up"))){fprintf(stderr,"usage: %s probe [host port server-pin-hex]\n       %s register identity-file [host port server-pin-hex]\n       %s utun-probe\n       %s ping|ping-derp|up-derp identity-file peer-ip [host port server-pin-hex]\n       %s up identity-file [host port server-pin-hex]\n",argv[0],argv[0],argv[0],argv[0],argv[0]);return 2;}
+    if(argc<2|| (strcmp(argv[1],"probe")&&strcmp(argv[1],"register")&&strcmp(argv[1],"ping")&&strcmp(argv[1],"ping-derp")&&strcmp(argv[1],"up-derp")&&strcmp(argv[1],"up"))){fprintf(stderr,"usage: %s probe [host port server-pin-hex]\n       %s register identity-file [host port server-pin-hex]\n       %s utun-probe\n       %s ping|ping-derp|up-derp identity-file peer-ip [host port server-pin-hex]\n       %s up identity-file [--ipv6] [--magic-dns] [--derp-only] [--accept-routes] [--exit-node IP] [host port server-pin-hex]\n",argv[0],argv[0],argv[0],argv[0],argv[0]);return 2;}
     int mesh_mode=!strcmp(argv[1],"up");if(mesh_mode){signal(SIGINT,mesh_stop);signal(SIGTERM,mesh_stop);}int tun_mode=!strcmp(argv[1],"up-derp");int derp_only=tun_mode||!strcmp(argv[1],"ping-derp");int ping=derp_only||!strcmp(argv[1],"ping"),registration=mesh_mode||ping||!strcmp(argv[1],"register"),idx=ping?4:registration?3:2;
+    LegacyMeshOptions opts={0};
+    if(mesh_mode){int i=3;
+        while(i<argc&&!strncmp(argv[i],"--",2)){
+            if(!strcmp(argv[i],"--ipv6"))opts.ipv6=1;
+            else if(!strcmp(argv[i],"--magic-dns"))opts.magic_dns=1;
+            else if(!strcmp(argv[i],"--accept-routes"))opts.accept_routes=1;
+            else if(!strcmp(argv[i],"--derp-only"))opts.derp_only=1;
+            else if(!strcmp(argv[i],"--exit-node")&&i+1<argc)opts.exit_node=argv[++i];
+            else{fprintf(stderr,"Unknown mesh option.\n");return 2;}i++;
+        }idx=i;
+        if(opts.exit_node&&(opts.ipv6||!getenv("LEGACYTAIL_EXPERIMENTAL_EXIT")||strcmp(getenv("LEGACYTAIL_EXPERIMENTAL_EXIT"),"1"))){
+            fprintf(stderr,"IPv4-only experimental exit requires LEGACYTAIL_EXPERIMENTAL_EXIT=1 and no --ipv6.\n");return 2;
+        }
+    }
     if(argc<idx||(argc!=idx&&argc!=idx+3)){fprintf(stderr,"invalid arguments\n");return 2;}
     const char *host=argc==idx?HOST:argv[idx],*port=argc==idx?"80":argv[idx+1],*pinstr=argc==idx?PIN:argv[idx+2];
     if(!*host||strlen(host)>100||strspn(host,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-")!=strlen(host)){fprintf(stderr,"Invalid host.\n");return 2;}
@@ -371,7 +411,8 @@ int main(int argc,char **argv){
         Conn *c=calloc(1,sizeof(*c));if(!c){rc=-1;break;}
         c->fd=dial(host,port);rc=c->fd<0?-1:handshake(c,host,pin,keys);
         if(!rc)rc=h2_settings(c,challenge,&has);
-        if(!rc&&registration)rc=reg(c,host,keys+32,challenge,has,ping?argv[3]:NULL,derp_only,tun_mode,mesh_mode);
+        opts.control_fd=c->fd;
+        if(!rc&&registration)rc=reg(c,host,keys+32,challenge,has,ping?argv[3]:NULL,derp_only,tun_mode,mesh_mode,&opts);
         if(!rc&&!registration)puts("Control-plane probe passed. No account or routes changed.");
         if(c->fd>=0)close(c->fd);free(c->updates);crypto_zero(&c->ns,sizeof(c->ns));free(c);
         if(mesh_mode&&rc==LEGACY_MESH_REFRESH&&!legacy_mesh_stopping){puts("Reconnecting to coordinator in 3 seconds.");sleep(3);}

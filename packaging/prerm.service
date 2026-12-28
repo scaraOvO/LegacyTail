@@ -1,0 +1,9 @@
+#!/bin/sh
+# Keep identity and explicit settings for upgrades and user-controlled removal.
+case "$1" in
+  remove|upgrade|deconfigure)
+    /usr/bin/legacytailctl stop >/dev/null 2>&1 || :
+    /bin/launchctl unload /Library/LaunchDaemons/com.legacytail.service.plist 2>/dev/null || :
+    ;;
+esac
+exit 0

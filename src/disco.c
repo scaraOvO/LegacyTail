@@ -34,3 +34,17 @@ int legacy_disco_pong(const uint8_t priv[32],const uint8_t peer_disco[32],const 
     if(nacl_box(reply+62,pong,sizeof(pong),reply+38,peer_disco,priv))return -1;
     return 110;
 }
+int legacy_disco_open(const uint8_t priv[32],const uint8_t peer[32],const uint8_t *packet,size_t n,uint8_t *plain,size_t cap){
+    if(n<80||n>2048||cap<n-78||memcmp(packet,magic,6)||!crypto_equal(packet+6,peer,32))return -1;
+    if(nacl_box_open(plain,packet+62,n-62,packet+38,peer,priv))return -1;
+    return (int)n-78;
+}
+int legacy_disco_seal(const uint8_t priv[32],const uint8_t peer[32],const uint8_t *plain,size_t n,uint8_t *packet,size_t cap){
+    if(n<2||n>1970||cap<n+78)return -1;
+    memcpy(packet,magic,6);x25519_base(packet+6,priv,1);esp_fill_random(packet+38,24);
+    return nacl_box(packet+62,plain,n,packet+38,peer,priv)?-1:(int)(n+78);
+}
+int legacy_disco_valid_ping(const uint8_t *plain,size_t n,const uint8_t peer_node[32]){
+    uint8_t zero[32]={0};
+    return n>=14&&plain[0]==1&&plain[1]==0&&(n<46||crypto_equal(plain+14,zero,32)||crypto_equal(plain+14,peer_node,32));
+}

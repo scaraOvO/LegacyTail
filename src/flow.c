@@ -28,7 +28,7 @@ int legacy_flow_allow_acl(LegacyFlowTable *f,const uint8_t *p,size_t len,int out
         LegacyFlow *e=&f->entries[i];
         if(e->proto&&(uint32_t)(now-e->timestamp)>(e->proto==6?1800000u:e->proto==1?30000u:120000u))memset(e,0,sizeof(*e));
         if(!e->proto){if(!free_slot)free_slot=e;continue;}
-        if(e->proto==proto&&e->src==sp&&e->dst==dp&&(proto!=1||e->initiator==icmp_initiator)){
+        if(e->proto==proto&&e->src==sp&&e->dst==dp&&!memcmp(e->remote,f->remote,4)&&(proto!=1||e->initiator==icmp_initiator)){
             if(proto==6){
                 // New reverse SYN is not a solicited reply. Opposite side must
                 // first send SYNACK or RST; kernel checks TCP sequence numbers.
@@ -42,7 +42,7 @@ int legacy_flow_allow_acl(LegacyFlowTable *f,const uint8_t *p,size_t len,int out
     }
     if(!create||!free_slot)return 0;
     if(!out&&!legacy_acl_allow(map,f->remote,f->local,proto,dport))return 0;
-    *free_slot=(LegacyFlow){.proto=proto,.state=(uint8_t)(proto==6?1:2),.initiator=(uint8_t)out,.src=sp,.dst=dp,.timestamp=now};return 1;
+    *free_slot=(LegacyFlow){.proto=proto,.state=(uint8_t)(proto==6?1:2),.initiator=(uint8_t)out,.src=sp,.dst=dp,.timestamp=now};memcpy(free_slot->remote,f->remote,4);return 1;
 }
 int legacy_flow_allow(LegacyFlowTable *f,const uint8_t *p,size_t len,int out,uint32_t now){
     return legacy_flow_allow_acl(f,p,len,out,now,NULL);

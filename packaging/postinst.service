@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+# Never starts networking during a fresh installation. The controller reads
+# only the user's pre-existing explicit autostart opt-in on later upgrades.
+/bin/launchctl unload /Library/LaunchDaemons/com.legacytail.service.plist 2>/dev/null || :
+/bin/launchctl load /Library/LaunchDaemons/com.legacytail.service.plist
