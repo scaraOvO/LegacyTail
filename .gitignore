@@ -1,0 +1,13 @@
+/dist/
+/build/
+/legacytail
+/*-driver
+/*-test
+*.deb
+*.keys
+*.p12
+*.key
+*.log
+.env
+__pycache__/
+.DS_Store
