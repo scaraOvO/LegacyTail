@@ -23,11 +23,76 @@ static NSDictionary *Request(NSString *command) {
     return [NSDictionary dictionaryWithObjectsAndKeys:@NO,@"ok",@"unavailable",@"state",@"Invalid service response",@"message",nil];
 }
 
+@interface LTLogView : UIViewController {
+    NSTimer *_timer;
+    BOOL _loading;
+    BOOL _paused;
+}
+@end
+@implementation LTLogView
+- (void)loadView {
+    UITextView *text=[[[UITextView alloc] initWithFrame:[[UIScreen mainScreen] bounds]] autorelease];
+    text.editable=NO;
+    text.font=[UIFont systemFontOfSize:14];
+    text.backgroundColor=[UIColor colorWithWhite:0.12 alpha:1];
+    text.textColor=[UIColor colorWithWhite:0.94 alpha:1];
+    text.text=@"正在读取日志…";
+    self.view=text;
+    self.title=@"实时日志";
+    self.navigationItem.rightBarButtonItem=[[[UIBarButtonItem alloc] initWithTitle:@"暂停" style:UIBarButtonItemStyleBordered target:self action:@selector(pause)] autorelease];
+}
+- (void)update:(NSTimer *)timer {
+    if(_paused || _loading || [UIApplication sharedApplication].applicationState!=UIApplicationStateActive)return;
+    _loading=YES;
+    [NSThread detachNewThreadSelector:@selector(readEvents:) toTarget:self withObject:nil];
+}
+- (void)pause {
+    _paused=!_paused;
+    self.navigationItem.rightBarButtonItem.title=_paused?@"继续":@"暂停";
+    if(!_paused)[self update:nil];
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    _timer=[NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(update:) userInfo:nil repeats:YES];
+    [self update:nil];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [_timer invalidate]; _timer=nil;
+    [super viewWillDisappear:animated];
+}
+- (void)readEvents:(id)sender {
+    NSAutoreleasePool *pool=[[NSAutoreleasePool alloc] init];
+    NSDictionary *d=Request(@"LOGS");
+    NSMutableString *s=[NSMutableString stringWithFormat:@"安装：%@\n后台：%@\n\n",Diagnostic(@"install"),Diagnostic(@"startup")];
+    id rows=[d objectForKey:@"events"];
+    if(!TrueValue([d objectForKey:@"ok"]))[s appendString:Shown(Field(d,@"message"))];
+    else if(![rows isKindOfClass:[NSArray class]])[s appendString:@"请更新完整包以查看日志"];
+    else {
+        [s appendString:@"最近 80 条事件 · 新消息在上\n\n"];
+        NSDateFormatter *fmt=[[[NSDateFormatter alloc] init] autorelease];
+        fmt.dateFormat=@"HH:mm:ss";
+        for(id row in rows) {
+            if(![row isKindOfClass:[NSArray class]] || [row count]!=2 || ![[row objectAtIndex:0] isKindOfClass:[NSNumber class]] || !StringValue([row objectAtIndex:1]))continue;
+            NSDate *date=[NSDate dateWithTimeIntervalSince1970:[[row objectAtIndex:0] doubleValue]];
+            [s appendFormat:@"%@  %@\n\n",[fmt stringFromDate:date],[row objectAtIndex:1]];
+        }
+    }
+    [self performSelectorOnMainThread:@selector(render:) withObject:s waitUntilDone:NO];
+    [pool drain];
+}
+- (void)render:(NSString *)s {
+    _loading=NO;
+    if(!_timer || _paused)return;
+    UITextView *text=(UITextView *)self.view;
+    if(![text.text isEqualToString:s]){text.text=s;text.contentOffset=CGPointMake(0,0);}
+}
+@end
+
 @interface LTController : UITableViewController {
     NSDictionary *_snapshot;
     NSArray *_peers;
     NSTimer *_timer;
-    BOOL _busy;
+    BOOL _busy, _settings;
     NSString *_pendingCommand;
     UISwitch *_connect;
     UIActivityIndicatorView *_spinner;
@@ -38,13 +103,24 @@ static NSDictionary *Request(NSString *command) {
 @implementation LTController
 - (void)dealloc { [_snapshot release]; [_peers release]; [_pendingCommand release]; [_timer invalidate]; [_timer release]; [_connect release]; [_spinner release]; [super dealloc]; }
 - (void)viewDidLoad {
-    [super viewDidLoad]; self.title=@"LegacyTail";
+    [super viewDidLoad]; self.title=_settings?@"设置":@"LegacyTail";
+    if(!_settings) self.navigationItem.leftBarButtonItem=[[[UIBarButtonItem alloc] initWithTitle:@"设置" style:UIBarButtonItemStyleBordered target:self action:@selector(settings)] autorelease];
 
     self.navigationItem.rightBarButtonItem=[[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(refresh)] autorelease];
     _connect=[[UISwitch alloc] initWithFrame:CGRectMake(0,0,0,0)]; [_connect addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged];
     _spinner=[[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
     self.tableView.rowHeight=48;
     self.tableView.allowsSelection=YES;
+}
+- (void)settings {
+    LTController *vc=[[[LTController alloc] initWithStyle:UITableViewStyleGrouped] autorelease];
+    vc->_settings=YES;
+    [self.navigationController pushViewController:vc animated:YES];
+}
+- (void)tlsChanged:(UISwitch *)sender {
+    BOOL strict=sender.on;
+    sender.on=!TrueValue([_snapshot objectForKey:@"insecureDerp"]);
+    [self request:strict?@"TLS STRICT":@"TLS TEST"];
 }
 - (void)setup {
     if([self runningIntent] || TrueValue([_snapshot objectForKey:@"pending"])) return;
@@ -57,7 +133,10 @@ static NSDictionary *Request(NSString *command) {
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if(indexPath.section==0 && indexPath.row==2) [self setup];
+    if((_settings && indexPath.row==2) || (!_settings && indexPath.section==1 && indexPath.row==1)){
+        [self.navigationController pushViewController:[[[LTLogView alloc] init] autorelease] animated:YES];
+    } else if(!_settings && indexPath.section==0 && indexPath.row==2) [self setup];
+    else if(!_settings && indexPath.section==1 && indexPath.row==2) [self settings];
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated]; [self refresh];
@@ -113,27 +192,33 @@ static NSDictionary *Request(NSString *command) {
     if([s isEqualToString:@"error"]) return @"服务异常";
     return @"未知";
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return _settings?1:3; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if(section==0) return 3;
     if(section==1) return 3;
     return MAX((NSInteger)[_peers count],1);
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if(_settings)return @"网络与诊断";
     if(section==0) return @"连接";
     if(section==1) return @"本机";
     return _peers ? [NSString stringWithFormat:@"网络设备 (%lu)",(unsigned long)[_peers count]] : @"网络设备";
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if(_settings){
+        NSString *status=Field(_snapshot,@"notice");
+        if(!TrueValue([_snapshot objectForKey:@"ok"]))status=Field(_snapshot,@"message");
+        return [NSString stringWithFormat:@"%@%@断开连接后才能修改 DERP TLS。默认强制验证，关闭后仅允许控制端标记的测试中继跳过证书验证，设置重启后仍生效。",[status length]?status:@"",[status length]?@"\n\n":@""];
+    }
     if(section==0) {
         if(!_snapshot)return @"正在读取设备状态…";
         if(!TrueValue([_snapshot objectForKey:@"ok"])) {
             NSString *detail=Field(_snapshot,@"message");
             if(![[[NSBundle mainBundle] bundlePath] hasPrefix:@"/Applications/"])
-                return [NSString stringWithFormat:@"0.6.4 · 独立版可能受沙盒限制，请改用完整包。%@",detail];
-            return [NSString stringWithFormat:@"0.6.4 · %@\n安装：%@\n后台：%@",detail,Diagnostic(@"install"),Diagnostic(@"startup")];
+                return [NSString stringWithFormat:@"0.6.5 · 独立版可能受沙盒限制，请改用完整包。%@",detail];
+            return [NSString stringWithFormat:@"0.6.5 · %@\n安装：%@\n后台：%@",detail,Diagnostic(@"install"),Diagnostic(@"startup")];
         }
-        if(![_snapshot objectForKey:@"identity"])return @"请安装 LegacyTail 0.6.4 完整包。";
+        if(![_snapshot objectForKey:@"identity"])return @"请安装 LegacyTail 0.6.5 完整包。";
         if([Field(_snapshot,@"notice") length])return Field(_snapshot,@"notice");
         if(!TrueValue([_snapshot objectForKey:@"identity"]))return @"点按登录，在系统弹窗中确认，再用可信设备的浏览器完成授权。";
         if([Field(_snapshot,@"state") isEqualToString:@"error"])return @"请重新登录并授权此设备。";
@@ -148,6 +233,33 @@ static NSDictionary *Request(NSString *command) {
     UITableViewCell *cell=[[[UITableViewCell alloc] initWithStyle:indexPath.section==2 ? UITableViewCellStyleSubtitle : UITableViewCellStyleValue1 reuseIdentifier:nil] autorelease];
     cell.selectionStyle=UITableViewCellSelectionStyleNone;
     NSInteger row=indexPath.row;
+    if(_settings){
+        if(row==0) {
+            cell.textLabel.text=@"开机自动连接";
+            UISwitch *boot=[[[UISwitch alloc] initWithFrame:CGRectMake(0,0,0,0)] autorelease];
+            boot.on=TrueValue([_snapshot objectForKey:@"autostart"]);
+            boot.enabled=!_busy && [_snapshot objectForKey:@"pending"] && !TrueValue([_snapshot objectForKey:@"pending"]) && (boot.on || TrueValue([_snapshot objectForKey:@"identity"]));
+            [boot addTarget:self action:@selector(bootChanged:) forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView=boot;
+        }
+        if(row==1){
+            cell.textLabel.text=@"DERP TLS 强制验证";
+            cell.textLabel.font=[UIFont boldSystemFontOfSize:15];
+            UISwitch *tls=[[[UISwitch alloc] initWithFrame:CGRectMake(0,0,0,0)] autorelease];
+            id value=[_snapshot objectForKey:@"insecureDerp"];
+            tls.on=!TrueValue(value);
+            NSString *state=Field(_snapshot,@"state");
+            tls.enabled=!_busy && [value isKindOfClass:[NSNumber class]] && TrueValue([_snapshot objectForKey:@"ok"]) && !TrueValue([_snapshot objectForKey:@"pending"]) && ([state isEqualToString:@"stopped"] || [state isEqualToString:@"error"]);
+            [tls addTarget:self action:@selector(tlsChanged:) forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView=tls;
+        }
+        if(row==2){
+            cell.textLabel.text=@"实时日志";
+            cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+            cell.selectionStyle=UITableViewCellSelectionStyleBlue;
+        }
+        return cell;
+    }
     if(indexPath.section==0) {
         if(row==0) {
             cell.textLabel.text=@"连接";
@@ -169,15 +281,12 @@ static NSDictionary *Request(NSString *command) {
         }
     } else if(indexPath.section==1) {
         if(row==0) {cell.textLabel.text=@"本机 IP"; cell.detailTextLabel.text=Shown(Field(_snapshot,@"address"));}
-        if(row==1) {
-            cell.textLabel.text=@"开机自动连接";
-            UISwitch *boot=[[[UISwitch alloc] initWithFrame:CGRectMake(0,0,0,0)] autorelease];
-            boot.on=TrueValue([_snapshot objectForKey:@"autostart"]);
-            boot.enabled=!_busy && [_snapshot objectForKey:@"pending"] && !TrueValue([_snapshot objectForKey:@"pending"]) && (boot.on || TrueValue([_snapshot objectForKey:@"identity"]));
-            [boot addTarget:self action:@selector(bootChanged:) forControlEvents:UIControlEventValueChanged];
-            cell.accessoryView=boot;
+        if(row==1 || row==2){
+            cell.textLabel.text=row==1?@"实时日志":@"设置";
+            cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+            cell.selectionStyle=UITableViewCellSelectionStyleBlue;
         }
-        if(row==2) {cell.textLabel.text=@"DERP TLS"; id v=[_snapshot objectForKey:@"insecureDerp"]; cell.detailTextLabel.text=[v isKindOfClass:[NSNumber class]] ? (TrueValue(v)?@"测试模式":@"强制验证") : @"—";}
+        if(row==2) { id v=[_snapshot objectForKey:@"insecureDerp"]; cell.detailTextLabel.text=[v isKindOfClass:[NSNumber class]] ? (TrueValue(v)?@"测试模式":@"强制验证") : @"—";}
     } else {
         if(![_peers count]) { cell.textLabel.text=_peers ? @"尚未发现设备" : @"设备列表不可用"; cell.detailTextLabel.text=@""; return cell; }
         NSDictionary *p=[_peers objectAtIndex:row]; NSString *name=Field(p,@"name"), *address=Field(p,@"address"), *route=Field(p,@"route");

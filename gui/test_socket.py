@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (p.returncode==0)==expect_success,(p.stdout,p.stderr)
         assert duration<5,duration
         return p
-    for cmd in ('STATUS','START','STOP','PEERS','LOGIN','ASK ON','ASK OFF'):
+    for cmd in ('STATUS','START','STOP','PEERS','LOGIN','ASK ON','ASK OFF','TLS STRICT','TLS TEST','LOGS'):
         p=exercise(cmd,[b'{"ok":',b'true,"state":"stopped"}',b'\n'],True)
         assert json.loads(p.stdout)['state']=='stopped'
     exercise('STATUS',[b'{"ok":true}'],False)  # unterminated response

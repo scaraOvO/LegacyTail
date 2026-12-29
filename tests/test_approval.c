@@ -22,5 +22,20 @@ int main(void){
     simulate(0,3);assert(!desired && !autostart);
     assert(json_status(json,sizeof json,1,1,NULL)>0);
     assert(strstr(json,"\"pending\":false") && !strstr(json,"https://"));
+    simulate(4,2);assert(!insecure && !marker(LT_INSECURE));
+    desired=1;
+    assert(request_prompt(-1,4)!=NULL);
+    simulate(4,0);assert(!insecure);
+    desired=0;
+    simulate(4,0);assert(insecure && marker(LT_INSECURE));
+    simulate(3,0);assert(!insecure && !marker(LT_INSECURE));
+    observe("Assigned node address: 100.64.1.2");
+    for(int i=0;i<100;i++)observe("Connecting to DERP secret-host");
+    observe("Login URL https://private");
+    observe("DERP verified TLS: private");
+    assert(filled==HISTORY && json_status(json,sizeof json,1,2,NULL)>0);
+    assert(!strstr(json,"private") && !strstr(json,"100.64.") && !strstr(json,"secret-host"));
+    assert(strstr(json,"DERP TLS 验证成功") && strstr(json,"设备需要登录授权"));
+    puts(json);
     puts("PASS cancel, failure, approval, persistence, login isolation");
 }

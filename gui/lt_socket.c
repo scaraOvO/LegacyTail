@@ -29,7 +29,7 @@ int lt_request(const char *path, const char *command, char *out, size_t cap, cha
     int64_t deadline = millis() + 4000;
     struct sockaddr_un a; struct stat st;
     if (!path || !command || cap < 2 || ec < 1 || strlen(path) >= sizeof(a.sun_path) ||
-        (strcmp(command,"LOGIN") && strcmp(command,"ASK ON") && strcmp(command,"ASK OFF") && strcmp(command,"STATUS") && strcmp(command,"START") && strcmp(command,"STOP") && strcmp(command,"PEERS"))) { errno = EINVAL; goto done; }
+        (strcmp(command,"LOGS") && strcmp(command,"TLS STRICT") && strcmp(command,"TLS TEST") && strcmp(command,"LOGIN") && strcmp(command,"ASK ON") && strcmp(command,"ASK OFF") && strcmp(command,"STATUS") && strcmp(command,"START") && strcmp(command,"STOP") && strcmp(command,"PEERS"))) { errno = EINVAL; goto done; }
     if (lstat(path,&st)) goto done;
     if (!S_ISSOCK(st.st_mode)) { errno = EINVAL; goto done; }
 #ifdef __APPLE__

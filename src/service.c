@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -113,9 +114,27 @@ static void note_peer(const char *p,const char *route) {
     if(peer_count<MAX_PEERS){strcpy(peers[peer_count].address,ip);peers[peer_count].route=route;peer_count++;}
 }
 static int begins(const char *s,const char *prefix){return !strncmp(s,prefix,strlen(prefix));}
+// Only compile-time event labels enter the ring. No child output or addresses.
+#define HISTORY 80
+static struct { long ts; const char *label; } history[HISTORY];
+static unsigned cursor,filled;
+static void event(const char *label) {
+    history[cursor].ts=(long)time(NULL);
+    history[cursor].label=label;
+    cursor=(cursor+1)%HISTORY;
+    if(filled<HISTORY)filled++;
+}
 static void observe(const char *s) {
     static const char assigned[]="Assigned node address: ";
-    if(begins(s,assigned)){
+    if(begins(s,"Connecting to DERP "))event("正在连接 DERP");
+    else if(begins(s,"DERP verified TLS:"))event("DERP TLS 验证成功");
+    else if(begins(s,"DERP UNVERIFIED test TLS:"))event("测试中继未验证证书");
+    else if(begins(s,"DERP TLS certificate verification failed"))event("DERP 证书验证失败");
+    else if(begins(s,"DERP TLS handshake"))event("DERP TLS 握手失败");
+    else if(begins(s,"DERP HTTP Upgrade not accepted"))event("DERP 协议升级失败");
+    else if(begins(s,"DERP ServerInfo authentication failed"))event("DERP 服务器认证失败");
+    else if(begins(s,assigned)){
+        event("已收到设备地址");
         struct in_addr a;char ip[INET_ADDRSTRLEN];
         size_t n=strspn(s+sizeof(assigned)-1,"0123456789.");
         if(n && n<sizeof(ip)){
@@ -124,19 +143,19 @@ static void observe(const char *s) {
                 snprintf(address,sizeof(address),"%s/32",ip);
         }
     }else if(begins(s,"MESH READY:") && desired && !stopping){
-        ready=1;since_ready=now_ms();state="connected";message="Tunnel and relay ready";
+        event("隧道和中继已就绪");ready=1;since_ready=now_ms();state="connected";message="Tunnel and relay ready";
     }else if(begins(s,"Mesh down:") || begins(s,"Control map changed/disconnected;") ||
         begins(s,"Home DERP disconnected;") || begins(s,"Reconnecting to coordinator")){
         clear_observations();
-        if(desired&&!stopping){state="retrying";message="Refreshing tunnel";}
+        event("网络发生变化");if(desired&&!stopping){state="retrying";message="Refreshing tunnel";}
     }else if(begins(s,"Login URL")){
-        auth_required=1;message="Identity needs authorization using the root registration CLI";
+        event("设备需要登录授权");auth_required=1;message="Identity needs authorization using the root registration CLI";
     }else if(begins(s,"Peer route installed: ")){
         note_peer(s+strlen("Peer route installed: "),NULL);
     }else if(begins(s,"WireGuard session ready: ")){
-        note_peer(s+strlen("WireGuard session ready: "),NULL);
+        event("WireGuard 会话已建立");note_peer(s+strlen("WireGuard session ready: "),NULL);
     }else if(begins(s,"Inbound WireGuard handshake accepted: ")){
-        note_peer(s+strlen("Inbound WireGuard handshake accepted: "),NULL);
+        event("收到 WireGuard 握手");note_peer(s+strlen("Inbound WireGuard handshake accepted: "),NULL);
     }else if(begins(s,"DISCO ping replied: ")){
         if(strstr(s," via DERP "))note_peer(s+strlen("DISCO ping replied: "),"DERP");
     }
@@ -176,10 +195,10 @@ static int start_child(void) {
     }
     close(p[1]);
     if(child<0){close(p[0]);state="retrying";message="Could not start client";return -1;}
-    logs=p[0];state="starting";message="Connecting";return 0;
+    event("正在启动隧道");logs=p[0];state="starting";message="Connecting";return 0;
 }
 static void stop_child(void) {
-    desired=0;ready=0;
+    event("收到断开请求");desired=0;ready=0;
     if(child>0 && !stopping){kill(child,SIGTERM);stopping=1;stop_deadline=now_ms()+8000;}
     state=child>0?"stopping":"stopped";
     message=child>0?"Stopping tunnel":"Stopped";
@@ -194,9 +213,9 @@ static void tick(void) {
             if(since_ready && now-since_ready>=30000)backoff=1;
             clear_observations();
             if(auth_required){desired=0;state="error";message="Identity needs root CLI authorization";}
-            else if(desired){state="retrying";message="Client exited; reconnecting";next_start=now+(unsigned)backoff*1000;
+            else if(desired){event("进程退出，等待重连");state="retrying";message="Client exited; reconnecting";next_start=now+(unsigned)backoff*1000;
                 if(backoff<60)backoff=backoff<30?backoff*2:60;}
-            else{state="stopped";message="Stopped";}
+            else{event("隧道已停止");state="stopped";message="Stopped";}
         }else if(stopping && now>=stop_deadline)kill(child,SIGKILL);
     }
     if(desired && child<0 && now>=next_start){
@@ -223,7 +242,7 @@ static unsigned long long next_prompt;
 static const char *notice="";
 static const char *request_prompt(int fd,int mode){
     if(prompt_pid>0 || now_ms()<next_prompt)return "Please wait";
-    if(!mode && (child>0 || desired))return "Disconnect first";
+    if((!mode || mode>=3) && (child>0 || desired || stopping))return "Disconnect first";
     if(mode==1 && !identity_ok())return "Sign in first";
     next_prompt=now_ms()+8000;
     pid_t p=fork();
@@ -235,12 +254,12 @@ static const char *request_prompt(int fd,int mode){
         if(nullfd<0)_exit(1);
         for(int i=0;i<3;i++)if(dup2(nullfd,i)<0)_exit(1);
         if(nullfd>2)close(nullfd);
-        char *args[]={"/usr/bin/legacytail-approval",mode==0?"login":mode==1?"on":"off",NULL};
+        char *args[]={"/usr/bin/legacytail-approval",mode==0?"login":mode==1?"on":mode==2?"off":mode==3?"strict":"test",NULL};
         char *env[]={"PATH=/usr/bin:/bin","HOME=/var/root",NULL};
         alarm(280);
         execve(args[0],args,env);_exit(1);
     }
-    prompt_pid=p;prompt_mode=mode;notice="请按系统提示确认，若未出现弹窗请稍后重试";
+    event("等待系统确认");prompt_pid=p;prompt_mode=mode;notice="请按系统提示确认，若未出现弹窗请稍后重试";
     return NULL;
 }
 static void reap_prompt(void){
@@ -250,24 +269,43 @@ static void reap_prompt(void){
     if(p<=0)return;
     prompt_pid=-1;
     int rc=WIFEXITED(status)?WEXITSTATUS(status):1;
+    if(rc)event(rc==2?"系统确认已取消":rc==3?"等待连接验证授权":"系统操作失败");
     if(rc==2)notice="已取消或系统确认不可用";
     else if(rc==3)notice="请打开连接开关以验证授权";
     else if(rc)notice="操作失败，请检查网络和系统时间后重试";
+    else if(prompt_mode>=3){
+        if(child>0 || desired || stopping)notice="请断开连接后再修改";
+        else if(set_marker(LT_INSECURE,prompt_mode==4))notice="无法保存 TLS 设置";
+        else {
+            insecure=prompt_mode==4;
+            notice=insecure?"仅测试中继允许跳过 TLS 验证":"已恢复 DERP TLS 强制验证";
+        }
+        event(notice);
+    }
     else if(!prompt_mode)notice="已授权，请打开连接开关";
     else if(set_marker(LT_AUTOSTART,prompt_mode==1))notice="无法保存开机设置";
-    else {autostart=prompt_mode==1;notice="";}
+    else {autostart=prompt_mode==1;notice="";event(autostart?"已开启开机连接":"已关闭开机连接");}
 }
 
 static int json_status(char *out,size_t cap,int ok,int include_peers,const char *err) {
     /* Strings inserted below are fixed literals or validated IPv4 addresses;
        no control-server log text, key data or authorization URLs are exposed. */
     int n=snprintf(out,cap,"{\"ok\":%s,\"state\":\"%s\",\"pid\":%ld,\"address\":\"%s\",\"message\":\"%s\",\"autostart\":%s,\"insecureDerp\":%s",
-        ok?"true":"false",state,(long)(child>0?child:0),address,err?err:message,
+        ok?"true":"false",state,(long)(child>0?child:0),include_peers==2?"":address,err?err:message,
         autostart?"true":"false",insecure?"true":"false");
     if(n<0||(size_t)n>=cap)return -1;
     n+=snprintf(out+n,cap-n,",\"pending\":%s,\"identity\":%s,\"notice\":\"%s\"",prompt_pid>0?"true":"false",identity_ok()?"true":"false",notice);
     if(n<0||(size_t)n>=cap)return -1;
-    if(include_peers){
+    if(include_peers==2){
+        n+=snprintf(out+n,cap-n,",\"events\":[");
+        for(unsigned i=0;i<filled;i++){
+            unsigned j=(cursor+HISTORY-1-i)%HISTORY;
+            if((size_t)n>=cap)return -1;
+            n+=snprintf(out+n,cap-n,"%s[%ld,\"%s\"]",i?",":"",history[j].ts,history[j].label);
+        }
+        if((size_t)n>=cap)return -1;
+        n+=snprintf(out+n,cap-n,"]");
+    }else if(include_peers){
         n+=snprintf(out+n,cap-n,",\"peers\":[");
         for(unsigned i=0;i<peer_count;i++)
             n+=snprintf(out+n,cap-n,"%s{\"address\":\"%s\"%s%s%s}",i?",":"",peers[i].address,
@@ -307,11 +345,16 @@ static void client(int fd) {
     if(recv_command(fd,cmd,sizeof(cmd))){ok=0;err="Invalid command";}
     else if(!strcmp(cmd,"STATUS")){}
     else if(!strcmp(cmd,"PEERS")){include=1;}
+    else if(!strcmp(cmd,"LOGS")){include=2;}
+    else if(!strcmp(cmd,"TLS STRICT") || !strcmp(cmd,"TLS TEST")){
+        err=request_prompt(fd,!strcmp(cmd,"TLS STRICT")?3:4);
+        ok=err==NULL;
+    }
     else if(!strcmp(cmd,"LOGIN") || !strcmp(cmd,"ASK ON") || !strcmp(cmd,"ASK OFF")){
         err=request_prompt(fd,!strcmp(cmd,"LOGIN")?0:!strcmp(cmd,"ASK ON")?1:2);
         ok=err==NULL;
     }
-    else if(!strcmp(cmd,"START") && prompt_pid>0 && !prompt_mode){ok=0;err="Login pending";}
+    else if(!strcmp(cmd,"START") && prompt_pid>0 && (!prompt_mode || prompt_mode>=3)){ok=0;err="等待系统确认";}
     else if(!strcmp(cmd,"START")){
         notice="";
         if(stopping){ok=0;err="Wait for stop to finish";}
@@ -386,7 +429,7 @@ int main(void) {
 #endif
     umask(077);signal(SIGPIPE,SIG_IGN);signal(SIGTERM,on_signal);signal(SIGINT,on_signal);
     if(socket_setup()){record_startup(startup_step,errno);perror("Cannot create secure control socket");return 1;}
-    record_startup("服务已监听",0);
+    event("后台服务已启动");record_startup("服务已监听",0);
     autostart=marker(LT_AUTOSTART);insecure=marker(LT_INSECURE);desired=autostart;
     while(!dying){
         reap_prompt();tick();

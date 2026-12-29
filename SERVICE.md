@@ -108,3 +108,17 @@ and notice. The original privileged commands remain root-only.
 The 0.6.3 full package installs a root-owned 0755 directory at /Library/LegacyTail. This avoids relying on the group-write policy of /var/run. The control socket remains 0660. Update the service and UI together.
 
 0.6.4 checks the controller after launchctl load and displays the last install and startup stages when the GUI cannot read status. Records contain only fixed messages and error numbers. An install check does not establish tunnel readiness.
+
+## 0.6.5 settings and live events
+
+LOGS returns up to 80 newest-first [Unix timestamp, fixed label] pairs in events.
+Labels are selected in the controller. Raw lines, login URLs and peer lists
+are excluded. The in-memory ring disappears on service restart. As with
+STATUS, other mobile processes that can reach the socket may read events.
+
+TLS STRICT and TLS TEST request root confirmation while stopped. The helper
+and controller recheck the decision and stopped state before changing the
+existing persistent test flag. Normal relays still require verification.
+Only coordinator-marked InsecureForTests relays without custom pins or CA
+files can use the test exception. The GUI refreshes events once per second
+while visible and provides pause/resume. Physical iOS 6 behavior is untested.
