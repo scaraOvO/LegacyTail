@@ -4,6 +4,8 @@ A native, experimental **32-bit Tailscale-compatible VPN client for jailbroken i
 
 [中文说明](README.zh-CN.md) · [Releases](https://github.com/scaraOvO/LegacyTail/releases) · [Build and tests](BUILD.md)
 
+**[UIKit GUI 0.6.1 alpha](gui/README.md)** controls the v0.6.0 service. ARMv7 IPA and GUI Debian build instructions are included. No device verification yet.
+
 ## Releases and verification
 
 **v0.5.2** is the last version tested on a physical iPhone 4S. Interactive login to the official coordinator, Tailnet address assignment, real DERP/WireGuard, IPv4 system tunnel, multi-peer routes, system ping, SSH host-key exchange, bidirectional connectivity, and official Tailscale DISCO ping were observed.

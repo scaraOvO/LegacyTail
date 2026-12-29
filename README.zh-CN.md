@@ -2,12 +2,14 @@
 
 面向越狱 iOS 6（iPhone 4 / 4S，ARMv7）的原生 Tailscale 兼容客户端，使用 C、WireGuard 与 Darwin utun，不依赖 Go 或 NetworkExtension。非 Tailscale 官方项目。
 
+**[UIKit 图形客户端 0.6.1 alpha](gui/README.md)** 依赖 [0.6.0 服务包](https://github.com/scaraOvO/LegacyTail/releases/tag/v0.6.0)。先安装服务，再用 root 执行 `dpkg -i LegacyTail-GUI-0.6.1-alpha.deb`，切换到 mobile 运行 `uicache` 后重启桌面。也可单独选择支持临时签名的越狱 IPA 安装器，沙盒可能阻止访问服务。两种 GUI 包不要同时安装。首次注册和自启见 Setup，尚未真机验证。
+
 [下载](https://github.com/scaraOvO/LegacyTail/releases) · [构建说明](BUILD.md) · [英文详细文档](README.md)
 
 ## 版本
 
 - **0.5.2**：已在真实 iPhone 4S 验证官方登录、Tailnet IP、DERP + WireGuard、系统 utun、多节点 IPv4、双向网络通信、官方 Tailscale ping；SSH 已到主机密钥确认环节。
-- **0.6.0 alpha**：新增 UDP P2P/STUN 打洞及 DERP 回退、常驻后台服务、状态管理、IPv6、MagicDNS、IPv4 子网与实验性 IPv4 Exit Node。已交叉编译和执行主机测试，但新增功能未进行 iOS 6 真机验收。GUI/IPA 暂缓。
+- **0.6.0 alpha**：新增 UDP P2P/STUN 打洞及 DERP 回退、常驻后台服务、状态管理、IPv6、MagicDNS、IPv4 子网与实验性 IPv4 Exit Node。已交叉编译和执行主机测试，但新增功能未进行 iOS 6 真机验收。此版本仅含命令行与服务。
 
 ## 安装
 
