@@ -4,7 +4,7 @@ A native, experimental **32-bit Tailscale-compatible VPN client for jailbroken i
 
 [中文说明](README.zh-CN.md) · [Releases](https://github.com/scaraOvO/LegacyTail/releases) · [Build and tests](BUILD.md)
 
-**[UIKit GUI 0.6.3 alpha](gui/README.md)** includes a combined Debian package with graphical enrollment and boot settings. No device verification yet.
+**[UIKit GUI 0.6.4 alpha](gui/README.md)** includes a combined Debian package with graphical enrollment and boot settings. No device verification yet.
 
 ## Releases and verification
 

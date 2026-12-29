@@ -83,7 +83,7 @@ int lt_request(const char *path, const char *command, char *out, size_t cap, cha
     errno=EMSGSIZE;
 done:
     if(rc) { int e=errno; const char *reason=strerror(e);
-        if(e==ENOENT)reason="未找到后台服务，请确认装的是完整包";
+        if(e==ENOENT)reason="未找到服务套接字";
         if(e==EACCES || e==EPERM)reason="权限不足或安全检查失败";
         if(e==ECONNREFUSED)reason="服务未监听，请稍后刷新";
         if(e==ETIMEDOUT)reason="服务响应超时";

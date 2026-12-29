@@ -329,16 +329,36 @@ static void client(int fd) {
     int n=json_status(res,sizeof(res),ok,include,err);
     if(n>0)write_reply(fd,res,(size_t)n);
 }
+static const char *startup_step="检查目录";
+static void record_startup(const char *step,int code) {
+#if defined(__APPLE__) && !defined(LT_TEST_BUILD)
+    const char *path="/Library/LegacyTail/startup";
+    int fd=open(path,O_WRONLY|O_CREAT|O_NOFOLLOW|O_NONBLOCK,0600);
+    if(fd<0)return;
+    struct stat st;
+    if(!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==0 && st.st_nlink==1 &&
+       !(st.st_mode&022) && !ftruncate(fd,0)){
+        char buf[96];int n=snprintf(buf,sizeof buf,"%s (%d)",step,code);
+        if(n>0 && n<(int)sizeof buf && write(fd,buf,n)==n)fchmod(fd,0644);
+    }
+    close(fd);
+#else
+    (void)step;(void)code;
+#endif
+}
 static int socket_setup(void) {
     struct sockaddr_un sa;struct stat st;
     char parent[sizeof(sa.sun_path)];strcpy(parent,LT_SOCKET);
     char *slash=strrchr(parent,'/');if(!slash)return -1;*slash=0;
     if(lstat(parent,&st)||!S_ISDIR(st.st_mode)||st.st_uid!=OWNER_UID||(st.st_mode&022))return -1;
+    startup_step="获取服务锁";errno=0;
     lockfd=open(LT_LOCK,O_RDWR|O_CREAT|O_NOFOLLOW|O_NONBLOCK,0600);
     if(lockfd<0||!protected_file(lockfd,0)||flock(lockfd,LOCK_EX|LOCK_NB))return -1;
+    startup_step="清理旧连接";errno=0;
     if(!lstat(LT_SOCKET,&st)){
         if(st.st_uid!=OWNER_UID||!S_ISSOCK(st.st_mode)||unlink(LT_SOCKET))return -1;
     }else if(errno!=ENOENT)return -1;
+    startup_step="创建套接字";errno=0;
     listener=socket(AF_UNIX,SOCK_STREAM,0);
     if(listener<0)return -1;
     memset(&sa,0,sizeof(sa));sa.sun_family=AF_UNIX;
@@ -347,7 +367,9 @@ static int socket_setup(void) {
 #endif
     if(strlen(LT_SOCKET)>=sizeof(sa.sun_path))return -1;
     strcpy(sa.sun_path,LT_SOCKET);
+    startup_step="绑定路径";errno=0;
     if(bind(listener,(struct sockaddr*)&sa,sizeof(sa)))return -1;
+    startup_step="设置访问权限";errno=0;
     if(chown(LT_SOCKET,OWNER_UID,mobile_gid)||chmod(LT_SOCKET,0660)||listen(listener,8)||nonblock(listener)){
         unlink(LT_SOCKET);return -1;
     }
@@ -359,11 +381,12 @@ int main(void) {
     mobile_uid=geteuid();mobile_gid=getegid();
 #else
     struct passwd *pw=getpwnam("mobile");
-    if(!pw){fprintf(stderr,"mobile user unavailable\n");return 1;}
+    if(!pw){record_startup("查找 mobile 用户",errno);fprintf(stderr,"mobile user unavailable\n");return 1;}
     mobile_uid=pw->pw_uid;mobile_gid=pw->pw_gid;
 #endif
     umask(077);signal(SIGPIPE,SIG_IGN);signal(SIGTERM,on_signal);signal(SIGINT,on_signal);
-    if(socket_setup()){perror("Cannot create secure control socket");return 1;}
+    if(socket_setup()){record_startup(startup_step,errno);perror("Cannot create secure control socket");return 1;}
+    record_startup("服务已监听",0);
     autostart=marker(LT_AUTOSTART);insecure=marker(LT_INSECURE);desired=autostart;
     while(!dying){
         reap_prompt();tick();

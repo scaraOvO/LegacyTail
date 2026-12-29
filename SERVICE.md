@@ -106,3 +106,5 @@ Status adds pending, identity (local file present, not proof of authorization)
 and notice. The original privileged commands remain root-only.
 
 The 0.6.3 full package installs a root-owned 0755 directory at /Library/LegacyTail. This avoids relying on the group-write policy of /var/run. The control socket remains 0660. Update the service and UI together.
+
+0.6.4 checks the controller after launchctl load and displays the last install and startup stages when the GUI cannot read status. Records contain only fixed messages and error numbers. An install check does not establish tunnel readiness.

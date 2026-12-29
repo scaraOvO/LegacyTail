@@ -7,6 +7,11 @@ static NSString *StringValue(id v) { return [v isKindOfClass:[NSString class]] ?
 static NSString *Field(NSDictionary *d, NSString *key) { return StringValue([d objectForKey:key]); }
 static BOOL TrueValue(id v) { return [v isKindOfClass:[NSNumber class]] && [v boolValue]; }
 static NSString *Shown(NSString *v) { return [v length] ? v : @"—"; }
+static NSString *Diagnostic(NSString *name) {
+    NSString *path=[@"/Library/LegacyTail" stringByAppendingPathComponent:name];
+    NSString *value=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    return [value length] && [value length]<96 ? [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"无记录";
+}
 static NSDictionary *Request(NSString *command) {
     char *buf = malloc(262144); char error[128];
     if (!buf) return [NSDictionary dictionaryWithObjectsAndKeys:@NO,@"ok",@"unavailable",@"state",@"Unable to allocate response buffer",@"message",nil];
@@ -125,10 +130,10 @@ static NSDictionary *Request(NSString *command) {
         if(!TrueValue([_snapshot objectForKey:@"ok"])) {
             NSString *detail=Field(_snapshot,@"message");
             if(![[[NSBundle mainBundle] bundlePath] hasPrefix:@"/Applications/"])
-                return [NSString stringWithFormat:@"0.6.3 · 独立版可能受沙盒限制，请改用完整包。%@",detail];
-            return [NSString stringWithFormat:@"0.6.3 · %@",detail];
+                return [NSString stringWithFormat:@"0.6.4 · 独立版可能受沙盒限制，请改用完整包。%@",detail];
+            return [NSString stringWithFormat:@"0.6.4 · %@\n安装：%@\n后台：%@",detail,Diagnostic(@"install"),Diagnostic(@"startup")];
         }
-        if(![_snapshot objectForKey:@"identity"])return @"请安装 LegacyTail 0.6.3 完整包。";
+        if(![_snapshot objectForKey:@"identity"])return @"请安装 LegacyTail 0.6.4 完整包。";
         if([Field(_snapshot,@"notice") length])return Field(_snapshot,@"notice");
         if(!TrueValue([_snapshot objectForKey:@"identity"]))return @"点按登录，在系统弹窗中确认，再用可信设备的浏览器完成授权。";
         if([Field(_snapshot,@"state") isEqualToString:@"error"])return @"请重新登录并授权此设备。";

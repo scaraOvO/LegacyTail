@@ -2,7 +2,7 @@
 
 面向越狱 iOS 6（iPhone 4 / 4S，ARMv7）的原生 Tailscale 兼容客户端，使用 C、WireGuard 与 Darwin utun，不依赖 Go 或 NetworkExtension。非 Tailscale 官方项目。
 
-**[UIKit 图形客户端 0.6.3 alpha](gui/README.md)** 可用 iFile 安装完整包，包含后台服务。登录和开机自启通过系统弹窗确认，无需终端。尚未真机验证。
+**[UIKit 图形客户端 0.6.4 alpha](gui/README.md)** 可用 iFile 安装完整包，包含后台服务。登录和开机自启通过系统弹窗确认，无需终端。尚未真机验证。
 
 [下载](https://github.com/scaraOvO/LegacyTail/releases) · [构建说明](BUILD.md) · [英文详细文档](README.md)
 

@@ -1,6 +1,35 @@
 #!/bin/sh
-set -e
-# Never starts networking during a fresh installation. The controller reads
-# only the user's pre-existing explicit autostart opt-in on later upgrades.
-/bin/launchctl unload /Library/LaunchDaemons/com.legacytail.service.plist 2>/dev/null || :
-/bin/launchctl load /Library/LaunchDaemons/com.legacytail.service.plist
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+dir=/Library/LegacyTail
+job=/Library/LaunchDaemons/com.legacytail.service.plist
+[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+chown 0:0 "$dir" "$job"
+chmod 755 "$dir"
+chmod 644 "$job"
+record() {
+    printf '%s\n' "$1" > "$dir/install.tmp"
+    chmod 644 "$dir/install.tmp"
+    mv -f "$dir/install.tmp" "$dir/install"
+}
+record '安装中'
+if ! command -v launchctl >/dev/null 2>&1; then record '找不到 launchctl'; exit 1; fi
+launchctl unload "$job" >/dev/null 2>&1 || :
+sleep 1
+record '加载服务中'
+if ! launchctl load -w "$job"; then
+    record '系统拒绝加载服务'
+    exit 1
+fi
+for n in 1 2 3 4 5; do
+    sleep 1
+    if /usr/bin/legacytailctl status >/dev/null 2>&1; then
+        record '安装时服务已响应'
+        break
+    fi
+    if [ "$n" = 5 ]; then
+        record '已加载，未收到回复'
+        echo 'LegacyTail: controller not responding. Check status in app.' >&2
+    fi
+done
