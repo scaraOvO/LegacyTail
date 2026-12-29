@@ -25,15 +25,17 @@ static int wait_io(int fd, short events, int64_t deadline) {
     }
 }
 int lt_request(const char *path, const char *command, char *out, size_t cap, char *err, size_t ec) {
-    int fd = -1, rc = -1; size_t written = 0, used = 0;
+    const char *stage="检查服务"; int fd = -1, rc = -1; size_t written = 0, used = 0;
     int64_t deadline = millis() + 4000;
     struct sockaddr_un a; struct stat st;
     if (!path || !command || cap < 2 || ec < 1 || strlen(path) >= sizeof(a.sun_path) ||
         (strcmp(command,"LOGIN") && strcmp(command,"ASK ON") && strcmp(command,"ASK OFF") && strcmp(command,"STATUS") && strcmp(command,"START") && strcmp(command,"STOP") && strcmp(command,"PEERS"))) { errno = EINVAL; goto done; }
-    if (lstat(path,&st) || !S_ISSOCK(st.st_mode)) { errno = ENOENT; goto done; }
+    if (lstat(path,&st)) goto done;
+    if (!S_ISSOCK(st.st_mode)) { errno = EINVAL; goto done; }
 #ifdef __APPLE__
     if (st.st_uid != 0 || (st.st_mode & 0777) != 0660) { errno = EACCES; goto done; }
 #endif
+    stage="创建连接";
     fd = socket(AF_UNIX, SOCK_STREAM, 0); if (fd < 0) goto done;
 #ifdef SO_NOSIGPIPE
     { int yes = 1; if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes))) goto done; }
@@ -43,6 +45,7 @@ int lt_request(const char *path, const char *command, char *out, size_t cap, cha
 #ifdef __APPLE__
     a.sun_len = sizeof(a);
 #endif
+    stage="连接服务";
     if (connect(fd,(struct sockaddr *)&a,sizeof(a))) {
         if (errno != EINPROGRESS && errno != EAGAIN) goto done;
         if (wait_io(fd,POLLOUT,deadline)) goto done;
@@ -50,8 +53,10 @@ int lt_request(const char *path, const char *command, char *out, size_t cap, cha
         if (e) { errno=e; goto done; }
     }
 #ifdef __APPLE__
+    stage="验证服务身份";
     { uid_t uid; gid_t gid; if (getpeereid(fd,&uid,&gid) || uid != 0) { errno = EACCES; goto done; } }
 #endif
+    stage="发送请求";
     char request[16]; int length = snprintf(request,sizeof(request),"%s\n",command);
     while (written < (size_t)length) {
         if (wait_io(fd,POLLOUT,deadline)) goto done;
@@ -63,6 +68,7 @@ int lt_request(const char *path, const char *command, char *out, size_t cap, cha
         if (n<0 && (errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK)) continue;
         if(n<=0) { if(n==0) errno=EPIPE; goto done; } written += n;
     }
+    stage="读取回复";
     while (used < cap-1) {
         if(wait_io(fd,POLLIN,deadline)) goto done;
         ssize_t n=recv(fd,out+used,cap-1-used,0);
@@ -76,7 +82,12 @@ int lt_request(const char *path, const char *command, char *out, size_t cap, cha
     }
     errno=EMSGSIZE;
 done:
-    if(rc) { int e=errno; snprintf(err,ec,"%s",strerror(e)); if(cap) out[0]='\0'; }
+    if(rc) { int e=errno; const char *reason=strerror(e);
+        if(e==ENOENT)reason="未找到后台服务，请确认装的是完整包";
+        if(e==EACCES || e==EPERM)reason="权限不足或安全检查失败";
+        if(e==ECONNREFUSED)reason="服务未监听，请稍后刷新";
+        if(e==ETIMEDOUT)reason="服务响应超时";
+        snprintf(err,ec,"%s (%d) %s",stage,e,reason); if(cap) out[0]='\0'; }
     else err[0]='\0';
     if(fd>=0) close(fd);
     return rc;

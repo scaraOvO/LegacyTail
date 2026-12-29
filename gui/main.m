@@ -2,7 +2,7 @@
 #import <Foundation/Foundation.h>
 #import "lt_socket.h"
 
-static NSString * const socketPath = @"/var/run/legacytail-control.sock";
+static NSString * const socketPath = @"/Library/LegacyTail/control.sock";
 static NSString *StringValue(id v) { return [v isKindOfClass:[NSString class]] ? v : nil; }
 static NSString *Field(NSDictionary *d, NSString *key) { return StringValue([d objectForKey:key]); }
 static BOOL TrueValue(id v) { return [v isKindOfClass:[NSNumber class]] && [v boolValue]; }
@@ -122,8 +122,13 @@ static NSDictionary *Request(NSString *command) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if(section==0) {
         if(!_snapshot)return @"正在读取设备状态…";
-        if(!TrueValue([_snapshot objectForKey:@"ok"]))return Field(_snapshot,@"message");
-        if(![_snapshot objectForKey:@"identity"])return @"请安装 LegacyTail 0.6.2 完整包。";
+        if(!TrueValue([_snapshot objectForKey:@"ok"])) {
+            NSString *detail=Field(_snapshot,@"message");
+            if(![[[NSBundle mainBundle] bundlePath] hasPrefix:@"/Applications/"])
+                return [NSString stringWithFormat:@"0.6.3 · 独立版可能受沙盒限制，请改用完整包。%@",detail];
+            return [NSString stringWithFormat:@"0.6.3 · %@",detail];
+        }
+        if(![_snapshot objectForKey:@"identity"])return @"请安装 LegacyTail 0.6.3 完整包。";
         if([Field(_snapshot,@"notice") length])return Field(_snapshot,@"notice");
         if(!TrueValue([_snapshot objectForKey:@"identity"]))return @"点按登录，在系统弹窗中确认，再用可信设备的浏览器完成授权。";
         if([Field(_snapshot,@"state") isEqualToString:@"error"])return @"请重新登录并授权此设备。";

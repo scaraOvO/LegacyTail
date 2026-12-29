@@ -8,10 +8,12 @@ gui/build-service.sh
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 dpkg-deb -R "$base" "$stage"
-dpkg-deb -x dist/LegacyTail-GUI-0.6.2-alpha.deb "$stage"
+dpkg-deb -x dist/LegacyTail-GUI-0.6.3-alpha.deb "$stage"
+install -d -m 755 "$stage/Library/LegacyTail"
+install -m 755 dist/legacytailctl "$stage/usr/bin/"
 install -m 755 dist/legacytaild "$stage/usr/bin/"
 install -m 700 dist/legacytail-approval "$stage/usr/bin/"
-sed -i 's/^Version:.*/Version: 0.6.2~alpha1/;s/^Name:.*/Name: LegacyTail/;' "$stage/DEBIAN/control"
+sed -i 's/^Version:.*/Version: 0.6.3~alpha1/;s/^Name:.*/Name: LegacyTail/;' "$stage/DEBIAN/control"
 cat >> "$stage/DEBIAN/control" <<CONTROL
 Conflicts: com.legacytail.app
 Replaces: com.legacytail.app
@@ -23,4 +25,4 @@ if [ -x /usr/bin/uicache ] && [ -x /usr/bin/su ]; then
 fi
 SCRIPT
 chmod 755 "$stage"
-dpkg-deb --root-owner-group -Zgzip -b "$stage" dist/LegacyTail-Full-0.6.2-alpha.deb
+dpkg-deb --root-owner-group -Zgzip -b "$stage" dist/LegacyTail-Full-0.6.3-alpha.deb

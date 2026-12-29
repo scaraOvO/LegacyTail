@@ -8,3 +8,4 @@ build(){
 }
 build legacytail-approval src/approval.c
 build legacytaild src/service.c
+build legacytailctl src/service_ctl.c

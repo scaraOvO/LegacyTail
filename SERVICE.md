@@ -60,7 +60,7 @@ controller does not inherit arbitrary environment variables.
 
 ## Local control protocol
 
-The socket `/var/run/legacytail-control.sock` must be root-owned with mode
+The socket `/Library/LegacyTail/control.sock` must be root-owned with mode
 0660, group of the iOS mobile account. The controller accepts root and that
 specific mobile UID only, checked using Unix peer credentials. Mobile apps
 share the mobile account, so another app under that account may view
@@ -104,3 +104,5 @@ time, at least eight seconds between launches). Reject unexpected requests.
 Login links are displayed by the helper only, never returned to the app.
 Status adds pending, identity (local file present, not proof of authorization)
 and notice. The original privileged commands remain root-only.
+
+The 0.6.3 full package installs a root-owned 0755 directory at /Library/LegacyTail. This avoids relying on the group-write policy of /var/run. The control socket remains 0660. Update the service and UI together.

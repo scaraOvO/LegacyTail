@@ -333,7 +333,7 @@ static int socket_setup(void) {
     struct sockaddr_un sa;struct stat st;
     char parent[sizeof(sa.sun_path)];strcpy(parent,LT_SOCKET);
     char *slash=strrchr(parent,'/');if(!slash)return -1;*slash=0;
-    if(stat(parent,&st)||!S_ISDIR(st.st_mode)||st.st_uid!=OWNER_UID||(st.st_mode&022))return -1;
+    if(lstat(parent,&st)||!S_ISDIR(st.st_mode)||st.st_uid!=OWNER_UID||(st.st_mode&022))return -1;
     lockfd=open(LT_LOCK,O_RDWR|O_CREAT|O_NOFOLLOW|O_NONBLOCK,0600);
     if(lockfd<0||!protected_file(lockfd,0)||flock(lockfd,LOCK_EX|LOCK_NB))return -1;
     if(!lstat(LT_SOCKET,&st)){

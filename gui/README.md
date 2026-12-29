@@ -1,6 +1,6 @@
-# LegacyTail 0.6.2 alpha · iOS 6 ARMv7
+# LegacyTail 0.6.3 alpha · iOS 6 ARMv7
 
-Use **LegacyTail-Full-0.6.2-alpha.deb** in a jailbreak package installer such as iFile. Remove any separately installed GUI first. Tap Install, then respring if needed. This single package upgrades the service and includes the UIKit app, network client, controller and confirmation helper. An IPA alone lacks the required root service.
+Use **LegacyTail-Full-0.6.3-alpha.deb** in a jailbreak package installer such as iFile. Remove any separately installed GUI first. Tap Install, then respring if needed. This single package upgrades the service and includes the UIKit app, network client, controller and confirmation helper. An IPA alone lacks the required root service.
 
 打开 LegacyTail，点「登录 Tailscale」，确认系统提示。在可信设备的浏览器打开弹窗中的私人链接，授权后点「已批准」，打开「连接」。已有身份可以直接尝试连接。开机自动连接需要另行点按系统确认。请勿分享授权链接。若未见系统弹窗或提示失败，设置不会更改。
 
