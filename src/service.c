@@ -4,6 +4,7 @@
 #define _DEFAULT_SOURCE 1
 #define _GNU_SOURCE 1
 #include "service.h"
+#include "peer_report.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -36,7 +37,7 @@
 #endif
 #define MAX_PEERS 256
 #define LINE_CAP 512
-#define JSON_CAP 65536
+#define JSON_CAP 98304
 static volatile sig_atomic_t dying;
 static pid_t child = -1;
 static int logs = -1, listener = -1, lockfd = -1;
@@ -49,7 +50,11 @@ static size_t used;
 static int overflow;
 static uid_t mobile_uid;
 static gid_t mobile_gid;
-struct peer { char address[INET_ADDRSTRLEN]; const char *route; };
+static int query_fd=-1,report_fd=-1;
+static unsigned long long probe_deadline,next_probe;
+static uint32_t serial;
+static char ping_ip[16],ping_result[64];
+struct peer { LTReport meta;char address[INET_ADDRSTRLEN]; const char *route; };
 static struct peer peers[MAX_PEERS];
 static unsigned peer_count;
 
@@ -98,6 +103,7 @@ static int set_marker(const char *path,int enabled) {
     return rc;
 }
 static void clear_observations(void) {
+    probe_deadline=0;ping_ip[0]=ping_result[0]=0;memset(peers,0,sizeof peers);
     ready=0;address[0]=0;peer_count=0;since_ready=0;
 }
 static void note_peer(const char *p,const char *route) {
@@ -128,7 +134,7 @@ static void observe(const char *s) {
     static const char assigned[]="Assigned node address: ";
     if(begins(s,"Connecting to DERP "))event("正在连接 DERP");
     else if(begins(s,"DERP verified TLS:"))event("DERP TLS 验证成功");
-    else if(begins(s,"DERP UNVERIFIED test TLS:"))event("测试中继未验证证书");
+    else if(begins(s,"DERP UNVERIFIED test TLS:"))event("该中继未验证证书");
     else if(begins(s,"DERP TLS certificate verification failed"))event("DERP 证书验证失败");
     else if(begins(s,"DERP TLS handshake"))event("DERP TLS 握手失败");
     else if(begins(s,"DERP HTTP Upgrade not accepted"))event("DERP 协议升级失败");
@@ -176,25 +182,77 @@ static void read_logs(void) {
         }
     }
 }
+static void read_reports(void){
+    LTReport r;
+    while(report_fd>=0 && read(report_fd,&r,sizeof r)==sizeof r){
+        if(r.token){
+            if(r.token==serial && probe_deadline && now_ms()<probe_deadline){
+                probe_deadline=0;
+                if(r.result==1||r.result==2)
+                    snprintf(ping_result,sizeof ping_result,"%u ms · %s",r.ms,r.result==1?"直连 UDP":"DERP");
+                else strcpy(ping_result,"发送失败");
+            }
+            continue;
+        }
+        char ip[16];
+        if(!inet_ntop(AF_INET,r.ip,ip,sizeof ip))continue;
+        note_peer(ip,NULL);
+        for(unsigned i=0;i<peer_count;i++)if(!strcmp(peers[i].address,ip)){
+            r.host[63]=r.owner[63]=0;
+            for(int k=0;k<2;k++)for(char *s=k?r.host:r.owner;*s;s++)
+                if((unsigned char)*s<32||*s=='"'||*s=='\\')*s=' ';
+            peers[i].meta=r;break;
+        }
+    }
+    if(probe_deadline && now_ms()>=probe_deadline){probe_deadline=0;strcpy(ping_result,"请求超时");}
+}
+static const char *queue_ping(const char *ip){
+    if(!ready || stopping || query_fd<0)return "请先连接";
+    if(probe_deadline || now_ms()<next_probe)return "请稍后重试";
+    for(unsigned i=0;i<peer_count;i++){
+        if(strcmp(peers[i].address,ip)||!peers[i].meta.can_ping)continue;
+        LTProbe q={0};
+        if(!++serial)serial++;
+        q.token=serial;memcpy(q.ip,peers[i].meta.ip,4);
+        if(write(query_fd,&q,sizeof q)!=sizeof q)return "请求失败";
+        next_probe=now_ms()+1000;probe_deadline=now_ms()+6500;
+        strcpy(ping_ip,ip);ping_result[0]=0;return NULL;
+    }
+    return "没有可用的节点路由";
+}
+static void close_reports(void){
+    if(query_fd>=0)close(query_fd);
+    if(report_fd>=0)close(report_fd);
+    query_fd=report_fd=-1;
+}
 static int start_child(void) {
     int p[2];clear_observations();auth_required=0;used=0;overflow=0;
     if(!identity_ok()){desired=0;state="error";message="Register or migrate the root identity first";return -1;}
     if(pipe(p)){state="retrying";message="Could not create child pipe";return -1;}
     if(nonblock(p[0])){close(p[0]);close(p[1]);state="retrying";message="Could not configure child pipe";return -1;}
+    int q[2]={-1,-1},r[2]={-1,-1};
+    if(pipe(q)||pipe(r)||nonblock(q[0])||nonblock(q[1])||nonblock(r[0])){
+        for(int i=0;i<2;i++){close(p[i]);if(q[i]>=0)close(q[i]);if(r[i]>=0)close(r[i]);}
+        state="retrying";message="Peer channel unavailable";return -1;
+    }
     child=fork();
     if(child==0){
         char *const argv[]={(char*)LT_EXEC,"up",(char*)LT_IDENTITY,NULL};
-        char *const env_normal[]={"PATH=/usr/bin:/bin:/usr/sbin:/sbin","HOME=/var/root",NULL};
-        char *const env_insecure[]={"PATH=/usr/bin:/bin:/usr/sbin:/sbin","HOME=/var/root","LEGACYTAIL_ALLOW_INSECURE_DERP=1",NULL};
+        char *const env_normal[]={"PATH=/usr/bin:/bin:/usr/sbin:/sbin","HOME=/var/root","LEGACYTAIL_REPORTS=1",NULL};
+        char *const env_insecure[]={"PATH=/usr/bin:/bin:/usr/sbin:/sbin","HOME=/var/root","LEGACYTAIL_REPORTS=1","LEGACYTAIL_ALLOW_INSECURE_DERP=1",NULL};
         close(p[0]);dup2(p[1],STDOUT_FILENO);dup2(p[1],STDERR_FILENO);
         if(p[1]>STDERR_FILENO)close(p[1]);
         close(listener);close(lockfd);
-        int n=open("/dev/null",O_RDONLY);
-        if(n>=0){dup2(n,STDIN_FILENO);if(n>2)close(n);}
+        close(q[1]);close(r[0]);
+        if(dup2(q[0],0)<0)_exit(127);
+        close(q[0]);
+        if(dup2(r[1],3)<0)_exit(127);
+        if(r[1]!=3)close(r[1]);
         execve(LT_EXEC,argv,insecure?env_insecure:env_normal);_exit(127);
     }
+    close(q[0]);close(r[1]);report_fd=r[0];query_fd=q[1];
     close(p[1]);
-    if(child<0){close(p[0]);state="retrying";message="Could not start client";return -1;}
+    if(child<0){close_reports();close(p[0]);state="retrying";message="Could not start client";return -1;}
     event("正在启动隧道");logs=p[0];state="starting";message="Connecting";return 0;
 }
 static void stop_child(void) {
@@ -205,11 +263,11 @@ static void stop_child(void) {
 }
 static void tick(void) {
     unsigned long long now=now_ms();
-    read_logs();
+    read_logs();read_reports();
     if(child>0){
         int stat=0;pid_t r=waitpid(child,&stat,WNOHANG);
         if(r==child || (r<0 && errno==ECHILD)){
-            read_logs();if(logs>=0)close(logs);logs=-1;child=-1;stopping=0;
+            read_logs();close_reports();if(logs>=0)close(logs);logs=-1;child=-1;stopping=0;
             if(since_ready && now-since_ready>=30000)backoff=1;
             clear_observations();
             if(auth_required){desired=0;state="error";message="Identity needs root CLI authorization";}
@@ -278,7 +336,7 @@ static void reap_prompt(void){
         else if(set_marker(LT_INSECURE,prompt_mode==4))notice="无法保存 TLS 设置";
         else {
             insecure=prompt_mode==4;
-            notice=insecure?"仅测试中继允许跳过 TLS 验证":"已恢复 DERP TLS 强制验证";
+            notice=insecure?"已关闭强制验证，仅控制端指定的中继可跳过验证":"已恢复 DERP TLS 强制验证";
         }
         event(notice);
     }
@@ -307,11 +365,18 @@ static int json_status(char *out,size_t cap,int ok,int include_peers,const char 
         n+=snprintf(out+n,cap-n,"]");
     }else if(include_peers){
         n+=snprintf(out+n,cap-n,",\"peers\":[");
-        for(unsigned i=0;i<peer_count;i++)
-            n+=snprintf(out+n,cap-n,"%s{\"address\":\"%s\"%s%s%s}",i?",":"",peers[i].address,
-                peers[i].route?",\"route\":\"":"",peers[i].route?peers[i].route:"",peers[i].route?"\"":"");
+        for(unsigned i=0;i<peer_count;i++){
+            const LTReport *r=&peers[i].meta;
+            if((size_t)n>=cap)return -1;
+            n+=snprintf(out+n,cap-n,"%s{\"address\":\"%s\",\"name\":\"%s\",\"owner\":\"%s\",\"online\":%s,\"canPing\":%s%s%s%s}",
+                i?",":"",peers[i].address,r->host,r->owner,r->online==1?"true":r->online==2?"false":"null",
+                r->can_ping?"true":"false",peers[i].route?",\"route\":\"":"",peers[i].route?peers[i].route:"",peers[i].route?"\"":"");
+        }
+        if((size_t)n>=cap)return -1;
         n+=snprintf(out+n,cap-n,"]");
     }
+    if(include_peers!=2 && ping_ip[0] && (size_t)n<cap)
+        n+=snprintf(out+n,cap-n,",\"pingIP\":\"%s\",\"pingID\":%u,\"pingResult\":\"%s\"",ping_ip,serial,ping_result);
     if((size_t)n+3>cap)return -1;
     memcpy(out+n,"}\n",3);return n+2;
 }
@@ -345,6 +410,7 @@ static void client(int fd) {
     if(recv_command(fd,cmd,sizeof(cmd))){ok=0;err="Invalid command";}
     else if(!strcmp(cmd,"STATUS")){}
     else if(!strcmp(cmd,"PEERS")){include=1;}
+    else if(begins(cmd,"PING ")){err=queue_ping(cmd+5);ok=err==NULL;}
     else if(!strcmp(cmd,"LOGS")){include=2;}
     else if(!strcmp(cmd,"TLS STRICT") || !strcmp(cmd,"TLS TEST")){
         err=request_prompt(fd,!strcmp(cmd,"TLS STRICT")?3:4);

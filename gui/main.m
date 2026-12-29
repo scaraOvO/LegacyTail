@@ -88,6 +88,77 @@ static NSDictionary *Request(NSString *command) {
 }
 @end
 
+static NSString *Owner(NSDictionary *node){
+    NSString *owner=Field(node,@"owner");
+    return [owner length]?owner:@"归属未知";
+}
+static NSString *Presence(NSDictionary *node){
+    id online=[node objectForKey:@"online"];
+    return [online isKindOfClass:[NSNumber class]]?(TrueValue(online)?@"在线":@"离线"):@"状态未知";
+}
+@interface LTDetail : UITableViewController {
+    NSDictionary *_node;
+    NSString *_result;
+    BOOL _waiting;
+}
+@end
+@implementation LTDetail
+- (id)initWithPeer:(NSDictionary *)node {
+    if((self=[super initWithStyle:UITableViewStyleGrouped])){
+        _node=[node copy];self.title=@"设备详情";
+    }
+    return self;
+}
+- (void)dealloc {[_node release];[_result release];[super dealloc];}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)v {return 2;}
+- (NSInteger)tableView:(UITableView *)v numberOfRowsInSection:(NSInteger)s {return s?1:4;}
+- (NSString *)tableView:(UITableView *)v titleForFooterInSection:(NSInteger)s {
+    if(!s)return nil;
+    if(!TrueValue([_node objectForKey:@"canPing"]))return @"当前隧道没有该设备的路由或 DISCO 密钥。";
+    return _waiting?@"正在等待设备回复…":_result;
+}
+- (UITableViewCell *)tableView:(UITableView *)v cellForRowAtIndexPath:(NSIndexPath *)i {
+    UITableViewCell *c=[[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil] autorelease];
+    c.selectionStyle=UITableViewCellSelectionStyleNone;
+    if(i.section){
+        c.textLabel.text=@"Tailscale Ping";
+        c.userInteractionEnabled=!_waiting && TrueValue([_node objectForKey:@"canPing"]);
+        c.textLabel.textColor=c.userInteractionEnabled?[UIColor colorWithRed:0.14 green:0.33 blue:0.61 alpha:1]:[UIColor grayColor];
+        if(c.userInteractionEnabled)c.selectionStyle=UITableViewCellSelectionStyleBlue;
+    }else{
+        c.textLabel.text=[@[@"所有者",@"主机名",@"IP 地址",@"控制端状态"] objectAtIndex:i.row];
+        c.detailTextLabel.text=[@[Owner(_node),Shown(Field(_node,@"name")),Shown(Field(_node,@"address")),Presence(_node)] objectAtIndex:i.row];
+        c.detailTextLabel.adjustsFontSizeToFitWidth=YES;
+    }
+    return c;
+}
+- (void)tableView:(UITableView *)v didSelectRowAtIndexPath:(NSIndexPath *)i {
+    [v deselectRowAtIndexPath:i animated:YES];
+    if(!i.section||_waiting||!TrueValue([_node objectForKey:@"canPing"]))return;
+    _waiting=YES;[v reloadData];
+    [NSThread detachNewThreadSelector:@selector(probe:) toTarget:self withObject:nil];
+}
+- (void)probe:(id)sender {
+    NSAutoreleasePool *pool=[[NSAutoreleasePool alloc] init];
+    NSString *ip=Field(_node,@"address");
+    NSDictionary *reply=Request([@"PING " stringByAppendingString:ip]);
+    id token=[reply objectForKey:@"pingID"];
+    NSString *answer=@"未收到回复";
+    if(!TrueValue([reply objectForKey:@"ok"]))answer=Shown(Field(reply,@"message"));
+    else for(int i=0;i<28;i++){
+        [NSThread sleepForTimeInterval:0.25];
+        NSDictionary *status=Request(@"STATUS");
+        if(![ip isEqualToString:Field(status,@"pingIP")] || ![token isEqual:[status objectForKey:@"pingID"]]){answer=@"连接或请求已改变";break;}
+        if([Field(status,@"pingResult") length]){answer=Field(status,@"pingResult");break;}
+    }
+    [self performSelectorOnMainThread:@selector(done:) withObject:answer waitUntilDone:NO];
+    [pool drain];
+}
+- (void)done:(NSString *)answer {
+    _waiting=NO;[_result release];_result=[answer copy];[self.tableView reloadData];
+}
+@end
+
 @interface LTController : UITableViewController {
     NSDictionary *_snapshot;
     NSArray *_peers;
@@ -133,10 +204,13 @@ static NSDictionary *Request(NSString *command) {
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if((_settings && indexPath.row==2) || (!_settings && indexPath.section==1 && indexPath.row==1)){
+    if(_settings && indexPath.row==2)
         [self.navigationController pushViewController:[[[LTLogView alloc] init] autorelease] animated:YES];
-    } else if(!_settings && indexPath.section==0 && indexPath.row==2) [self setup];
-    else if(!_settings && indexPath.section==1 && indexPath.row==2) [self settings];
+    else if(_settings && indexPath.row==3)[self setup];
+    else if(!_settings && indexPath.section>=2 && [_peers count]){
+        NSDictionary *node=[[_peers objectAtIndex:indexPath.section-2] objectAtIndex:indexPath.row];
+        [self.navigationController pushViewController:[[[LTDetail alloc] initWithPeer:node] autorelease] animated:YES];
+    }
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated]; [self refresh];
@@ -173,7 +247,16 @@ static NSDictionary *Request(NSString *command) {
     if(TrueValue([d objectForKey:@"ok"]) && [peers isKindOfClass:[NSArray class]]) {
         NSMutableArray *valid=[NSMutableArray array];
         for(id item in peers) if([item isKindOfClass:[NSDictionary class]]) [valid addObject:item];
-        _peers=[valid copy];
+        NSMutableDictionary *groups=[NSMutableDictionary dictionary];
+        for(NSDictionary *node in valid){
+            NSString *owner=Owner(node);
+            if(![groups objectForKey:owner])[groups setObject:[NSMutableArray array] forKey:owner];
+            [[groups objectForKey:owner] addObject:node];
+        }
+        NSMutableArray *ordered=[NSMutableArray array];
+        for(NSString *owner in [[groups allKeys] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)])
+            [ordered addObject:[groups objectForKey:owner]];
+        _peers=[ordered copy];
     }
     _busy=NO; [_pendingCommand release]; _pendingCommand=nil; [_spinner stopAnimating]; self.navigationItem.rightBarButtonItem.enabled=YES;
     [self.tableView reloadData];
@@ -192,45 +275,46 @@ static NSDictionary *Request(NSString *command) {
     if([s isEqualToString:@"error"]) return @"服务异常";
     return @"未知";
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return _settings?1:3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return _settings?1:2+MAX((NSInteger)[_peers count],1); }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if(section==0) return 3;
-    if(section==1) return 3;
-    return MAX((NSInteger)[_peers count],1);
+    if(_settings)return 4;
+    if(section==0)return 2;
+    if(section==1 || ![_peers count])return 1;
+    return [[_peers objectAtIndex:section-2] count];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if(_settings)return @"网络与诊断";
     if(section==0) return @"连接";
     if(section==1) return @"本机";
-    return _peers ? [NSString stringWithFormat:@"网络设备 (%lu)",(unsigned long)[_peers count]] : @"网络设备";
+    return [_peers count]?Owner([[_peers objectAtIndex:section-2] objectAtIndex:0]):@"网络设备";
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if(_settings){
         NSString *status=Field(_snapshot,@"notice");
         if(!TrueValue([_snapshot objectForKey:@"ok"]))status=Field(_snapshot,@"message");
-        return [NSString stringWithFormat:@"%@%@断开连接后才能修改 DERP TLS。默认强制验证，关闭后仅允许控制端标记的测试中继跳过证书验证，设置重启后仍生效。",[status length]?status:@"",[status length]?@"\n\n":@""];
+        return [NSString stringWithFormat:@"%@%@断开连接后才能修改 DERP TLS。默认强制验证，关闭后仅允许控制端指定的中继跳过证书验证，设置重启后仍生效。",[status length]?status:@"",[status length]?@"\n\n":@""];
     }
     if(section==0) {
         if(!_snapshot)return @"正在读取设备状态…";
         if(!TrueValue([_snapshot objectForKey:@"ok"])) {
             NSString *detail=Field(_snapshot,@"message");
             if(![[[NSBundle mainBundle] bundlePath] hasPrefix:@"/Applications/"])
-                return [NSString stringWithFormat:@"0.6.5 · 独立版可能受沙盒限制，请改用完整包。%@",detail];
-            return [NSString stringWithFormat:@"0.6.5 · %@\n安装：%@\n后台：%@",detail,Diagnostic(@"install"),Diagnostic(@"startup")];
+                return [NSString stringWithFormat:@"0.6.6 · 独立版可能受沙盒限制，请改用完整包。%@",detail];
+            return [NSString stringWithFormat:@"0.6.6 · %@\n安装：%@\n后台：%@",detail,Diagnostic(@"install"),Diagnostic(@"startup")];
         }
-        if(![_snapshot objectForKey:@"identity"])return @"请安装 LegacyTail 0.6.5 完整包。";
+        if(![_snapshot objectForKey:@"identity"])return @"请安装 LegacyTail 0.6.6 完整包。";
         if([Field(_snapshot,@"notice") length])return Field(_snapshot,@"notice");
-        if(!TrueValue([_snapshot objectForKey:@"identity"]))return @"点按登录，在系统弹窗中确认，再用可信设备的浏览器完成授权。";
-        if([Field(_snapshot,@"state") isEqualToString:@"error"])return @"请重新登录并授权此设备。";
+        if(!TrueValue([_snapshot objectForKey:@"identity"]))return @"请在左上角「设置」中登录。";
+        if([Field(_snapshot,@"state") isEqualToString:@"error"])return @"请前往设置重新授权。";
         NSString *msg=Field(_snapshot,@"message"); if(![msg length]) msg=Field(_snapshot,@"error");
-        return [msg length] ? msg : @"请点按登录并完成授权。";
+        return [msg length] ? msg : @"请在设置中登录。";
     }
-    if(section==1 && TrueValue([_snapshot objectForKey:@"insecureDerp"])) return @"测试中继的 TLS 身份验证已关闭。";
-    if(section==2) return @"仅显示已观察到的地址和路径，不能据此判断设备是否在线。";
+    if(section==1 && TrueValue([_snapshot objectForKey:@"insecureDerp"])) return @"DERP TLS 强制验证已关闭。";
+
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell=[[[UITableViewCell alloc] initWithStyle:indexPath.section==2 ? UITableViewCellStyleSubtitle : UITableViewCellStyleValue1 reuseIdentifier:nil] autorelease];
+    UITableViewCell *cell=[[[UITableViewCell alloc] initWithStyle:indexPath.section>=2 ? UITableViewCellStyleSubtitle : UITableViewCellStyleValue1 reuseIdentifier:nil] autorelease];
     cell.selectionStyle=UITableViewCellSelectionStyleNone;
     NSInteger row=indexPath.row;
     if(_settings){
@@ -258,6 +342,14 @@ static NSDictionary *Request(NSString *command) {
             cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
             cell.selectionStyle=UITableViewCellSelectionStyleBlue;
         }
+        if(row==3) {
+            cell.textLabel.text=TrueValue([_snapshot objectForKey:@"identity"]) ? @"登录或重新授权" : @"登录 Tailscale";
+            BOOL allow=!_busy && ![self runningIntent] && !TrueValue([_snapshot objectForKey:@"pending"]) && [_snapshot objectForKey:@"identity"];
+            cell.userInteractionEnabled=allow;
+            cell.textLabel.textColor=allow ? [UIColor colorWithRed:0.14 green:0.33 blue:0.61 alpha:1] : [UIColor grayColor];
+            cell.selectionStyle=UITableViewCellSelectionStyleBlue;
+            cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+        }
         return cell;
     }
     if(indexPath.section==0) {
@@ -267,13 +359,6 @@ static NSDictionary *Request(NSString *command) {
             _connect.on=[_pendingCommand isEqualToString:@"START"] || (![_pendingCommand isEqualToString:@"STOP"] && [self runningIntent]);
             _connect.enabled=!_busy && ([self runningIntent] || (!TrueValue([_snapshot objectForKey:@"pending"]) && TrueValue([_snapshot objectForKey:@"identity"]))) && _snapshot && TrueValue([_snapshot objectForKey:@"ok"]) && ![state isEqualToString:@"stopping"] && ![state isEqualToString:@"unavailable"];
             cell.accessoryView=_connect;
-        } else if(row==2) {
-            cell.textLabel.text=TrueValue([_snapshot objectForKey:@"identity"]) ? @"登录或重新授权" : @"登录 Tailscale";
-            BOOL allow=!_busy && ![self runningIntent] && !TrueValue([_snapshot objectForKey:@"pending"]) && [_snapshot objectForKey:@"identity"];
-            cell.userInteractionEnabled=allow;
-            cell.textLabel.textColor=allow ? [UIColor colorWithRed:0.14 green:0.33 blue:0.61 alpha:1] : [UIColor grayColor];
-            cell.selectionStyle=UITableViewCellSelectionStyleBlue;
-            cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
         } else {
             cell.textLabel.text=@"状态"; cell.detailTextLabel.text=[self displayState];
             if(_busy) cell.accessoryView=_spinner;
@@ -281,23 +366,18 @@ static NSDictionary *Request(NSString *command) {
         }
     } else if(indexPath.section==1) {
         if(row==0) {cell.textLabel.text=@"本机 IP"; cell.detailTextLabel.text=Shown(Field(_snapshot,@"address"));}
-        if(row==1 || row==2){
-            cell.textLabel.text=row==1?@"实时日志":@"设置";
-            cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
-            cell.selectionStyle=UITableViewCellSelectionStyleBlue;
-        }
-        if(row==2) { id v=[_snapshot objectForKey:@"insecureDerp"]; cell.detailTextLabel.text=[v isKindOfClass:[NSNumber class]] ? (TrueValue(v)?@"测试模式":@"强制验证") : @"—";}
     } else {
-        if(![_peers count]) { cell.textLabel.text=_peers ? @"尚未发现设备" : @"设备列表不可用"; cell.detailTextLabel.text=@""; return cell; }
-        NSDictionary *p=[_peers objectAtIndex:row]; NSString *name=Field(p,@"name"), *address=Field(p,@"address"), *route=Field(p,@"route");
-        cell.textLabel.text=[name length] ? name : Shown(address);
-        NSMutableArray *parts=[NSMutableArray array]; if([name length] && [address length]) [parts addObject:address];
-        if([route length]) [parts addObject:route];
-        id latency=[p objectForKey:@"latency_ms"];
-        if([latency isKindOfClass:[NSNumber class]] && [latency doubleValue]>=0) [parts addObject:[NSString stringWithFormat:@"%.0f ms",[latency doubleValue]]];
-        id online=[p objectForKey:@"online"]; if([online isKindOfClass:[NSNumber class]]) [parts addObject:TrueValue(online)?@"Online":@"Offline"];
-        cell.detailTextLabel.text=[parts count] ? [parts componentsJoinedByString:@" · "] : @"路径未知";
-        cell.detailTextLabel.adjustsFontSizeToFitWidth=YES;
+        if(![_peers count]) {cell.textLabel.text=_peers?@"暂无网络设备":@"设备列表不可用";return cell;}
+        NSDictionary *p=[[_peers objectAtIndex:indexPath.section-2] objectAtIndex:row];
+        NSString *name=Field(p,@"name");
+        cell.textLabel.text=[name length]?name:@"主机名未知";
+        cell.detailTextLabel.text=[NSString stringWithFormat:@"%@  ·  %@",Shown(Field(p,@"address")),Presence(p)];
+        UILabel *dot=[[[UILabel alloc] initWithFrame:CGRectMake(0,0,16,24)] autorelease];
+        dot.backgroundColor=[UIColor clearColor];
+        dot.text=@"●";dot.font=[UIFont systemFontOfSize:12];
+        dot.textColor=TrueValue([p objectForKey:@"online"])?[UIColor colorWithRed:0.12 green:0.68 blue:0.27 alpha:1]:[UIColor lightGrayColor];
+        cell.accessoryView=dot;
+        cell.selectionStyle=UITableViewCellSelectionStyleBlue;
     }
     return cell;
 }

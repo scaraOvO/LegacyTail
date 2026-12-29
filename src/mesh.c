@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "legacy_mesh.h"
+#include "peer_report.h"
 #include "legacy_derp.h"
 #include "legacy_disco.h"
 #include "legacy_direct.h"
@@ -33,6 +34,7 @@ typedef struct {
     LegacyEndpoints candidates;const cJSON *map_node,*map_endpoints;
     uint8_t probe_tx[LEGACY_ENDPOINTS][12];uint32_t probe_time[LEGACY_ENDPOINTS];
     struct sockaddr_in direct;uint32_t direct_at,direct_rtt,last_probe,last_cmm,last_udp_ping;
+    uint8_t gui_tx[12];uint32_t gui_token,gui_start;
     unsigned next_candidate;
 } Peer;
 typedef struct{int id;LegacyDerp *d;uint32_t attempted;} Relay;
@@ -224,10 +226,82 @@ static void direct_tick(Mesh*m,Peer*p,uint32_t now){
     if(direct_ready(p,now))for(unsigned i=0;i<p->candidates.count;i++)if(legacy_endpoint_equal(&p->direct,&p->candidates.addr[i])){probe(m,p,i,now);break;}
     if(p->last_use&&(uint32_t)(now-p->last_use)<120000&&!direct_ready(p,now))call_me_maybe(m,p,now);
 }
+static const char *text_field(const cJSON *o,const char *k){
+    return cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o,k));
+}
+static void label_copy(char *out,const char *s,int short_name){
+    if(!s)return;
+    size_t n=short_name?strcspn(s,"."):strlen(s);
+    if(n>63){n=63;while(n && ((unsigned char)s[n]&192)==128)n--;}
+    for(size_t i=0;i<n;i++){
+        unsigned char c=s[i];
+        out[i]=(c<32||c=='"'||c=='\\'||c==127)?' ':c;
+    }
+    out[n]=0;
+}
+static void describe_node(const Mesh *m,const cJSON *node,LTReport *out){
+    const cJSON *user=cJSON_GetObjectItemCaseSensitive(node,"User"),*profile;
+    const char *name=text_field(node,"Name");
+    if(name&&*name)label_copy(out->host,name,1);
+    else label_copy(out->host,text_field(cJSON_GetObjectItemCaseSensitive(node,"Hostinfo"),"Hostname"),0);
+    cJSON_ArrayForEach(profile,cJSON_GetObjectItemCaseSensitive(m->map,"UserProfiles")){
+        const cJSON *id=cJSON_GetObjectItemCaseSensitive(profile,"ID");
+        if(!id||!user||!cJSON_Compare(id,user,1))continue;
+        const char *owner=text_field(profile,"DisplayName");
+        label_copy(out->owner,owner&&*owner?owner:text_field(profile,"LoginName"),0);break;
+    }
+    const cJSON *online=cJSON_GetObjectItemCaseSensitive(node,"Online");
+    out->online=cJSON_IsTrue(online)?1:cJSON_IsFalse(online)?2:0;
+    for(unsigned j=0;j<m->count;j++)if(!memcmp(m->peers[j].addr,out->ip,4))
+        out->can_ping=m->peers[j].have_disco && m->peers[j].route_added;
+}
+static void report_peer(const LTReport *r){
+    ssize_t n;
+    do{n=write(3,r,sizeof(*r));}while(n<0&&errno==EINTR);
+}
+int legacy_presence_changed;
+static void publish_map(Mesh *m){
+    legacy_presence_changed=0;
+    const cJSON *p,*a;
+    unsigned count=0;
+    for(int k=0;k<2;k++){
+        cJSON_ArrayForEach(p,cJSON_GetObjectItemCaseSensitive(m->map,k?"PeersChanged":"Peers")){
+            LTReport out={0};char ip[16];
+            cJSON_ArrayForEach(a,cJSON_GetObjectItemCaseSensitive(p,"Addresses"))
+                if(!addr(cJSON_GetStringValue(a),ip,out.ip))break;
+            if(!a||!memcmp(out.ip,m->local_addr,4))continue;
+            describe_node(m,p,&out);report_peer(&out);
+            if(++count==256)return;
+        }
+    }
+}
+static void ping_request(Mesh*m){
+    LTProbe q;
+    if(read(0,&q,sizeof q)!=sizeof q||!q.token)return;
+    for(unsigned i=0;i<m->count;i++){
+        Peer*p=&m->peers[i];
+        if(memcmp(q.ip,p->addr,4)||!p->route_added||!p->have_disco)continue;
+        uint8_t plain[46]={1,0},packet[124];
+        esp_fill_random(plain+2,12);memcpy(plain+14,m->dev->public_key,32);
+        int n=legacy_disco_seal(m->disco_private,p->disco,plain,sizeof plain,packet,sizeof packet);
+        p->gui_token=0;
+        uint32_t start=wireguard_sys_now();
+        if(n>0&&!send_peer(m,p,packet,n)){
+            memcpy(p->gui_tx,plain+2,12);p->gui_token=q.token;p->gui_start=start;return;
+        }
+        break;
+    }
+    LTReport failed={.token=q.token,.result=3};report_peer(&failed);
+}
 static void process_disco(Mesh*m,Relay*r,Peer*p,const struct sockaddr_in*from,const uint8_t*b,size_t n){
     uint8_t plain[2048];int len=legacy_disco_open(m->disco_private,p->disco,b,n,plain,sizeof(plain));
     if(len<2||plain[1]!=0)return;
     uint32_t now=wireguard_sys_now();
+    if(len>=32 && plain[0]==2 && p->gui_token && (uint32_t)(now-p->gui_start)<6000 &&
+       crypto_equal(plain+2,p->gui_tx,12)){
+        LTReport reply={.token=p->gui_token,.ms=now-p->gui_start,.result=r?2:1};
+        p->gui_token=0;report_peer(&reply);
+    }
     if(legacy_disco_valid_ping(plain,len,p->wg->public_key)){
         if(r){
             if(!p->last_disco||(uint32_t)(now-p->last_disco)>=100){
@@ -425,9 +499,12 @@ int legacy_mesh_run(const cJSON *map,const uint8_t *priv,int (*set_region)(void*
     if(setup_routes(m,local,nlocal,global6))goto done;
     m->dns=legacy_dns_start(map,opts->magic_dns);
     printf("Inbound policy: %d legacy rules, %d named filter entries. Unmatched inbound traffic denied.\n",cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(map,"PacketFilter")),cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(map,"PacketFilters")));
+    int supervised=getenv("LEGACYTAIL_REPORTS")!=NULL;
+    if(supervised)publish_map(m);
     printf("MESH READY: %s, %u/%u peer IPv4 routes. ACL-filtered inbound and outbound TCP/UDP/ICMP. Ctrl-C stops.\n",m->iface,routed,m->count);fflush(stdout);
     uint32_t laststats=wireguard_sys_now(),last_underlay=laststats;m->discovered=laststats;rc=0;
     while(!legacy_mesh_stopping){
+        if(supervised){if(legacy_presence_changed)publish_map(m);ping_request(m);}
         if(pump&&pump(ctx)){puts("Control map changed/disconnected; refreshing mesh.");rc=LEGACY_MESH_REFRESH;break;}
         Relay*home=relay_slot(m,m->home);
         if(!home||!home->d||legacy_derp_failed(home->d)){puts("Home DERP disconnected; refreshing mesh.");rc=LEGACY_MESH_REFRESH;break;}

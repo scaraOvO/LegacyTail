@@ -239,15 +239,31 @@ static int route_map_changed(const cJSON *initial,const cJSON *j){
     }
     return 0;
 }
+static void update_presence(cJSON *node,const cJSON *value){
+    if(!node||!cJSON_IsBool(value))return;
+    cJSON *old=cJSON_GetObjectItemCaseSensitive(node,"Online");
+    if(old && cJSON_Compare(old,value,1))return;
+    cJSON_DeleteItemFromObjectCaseSensitive(node,"Online");
+    cJSON_AddBoolToObject(node,"Online",cJSON_IsTrue(value));
+    legacy_presence_changed=1;
+}
 static void update_endpoints(const cJSON *initial,const cJSON *j){
     const cJSON *p=NULL;
+    cJSON_ArrayForEach(p,cJSON_GetObjectItemCaseSensitive(j,"OnlineChange")){
+        if(!p->string || !*p->string || strspn(p->string,"0123456789")!=strlen(p->string))continue;
+        cJSON *id=cJSON_CreateNumber(strtod(p->string,NULL));
+        update_presence((cJSON*)find_peer_id(initial,id),p);
+        cJSON_Delete(id);
+    }
     cJSON_ArrayForEach(p,cJSON_GetObjectItemCaseSensitive(j,"PeersChanged")){
         cJSON *old=(cJSON*)find_peer_id(initial,cJSON_GetObjectItemCaseSensitive(p,"ID"));
+        update_presence(old,cJSON_GetObjectItemCaseSensitive(p,"Online"));
         const cJSON *e=cJSON_GetObjectItemCaseSensitive(p,"Endpoints");
         if(old&&cJSON_IsArray(e)){cJSON *copy=cJSON_Duplicate(e,1);if(copy){cJSON_DeleteItemFromObjectCaseSensitive(old,"Endpoints");cJSON_AddItemToObject(old,"Endpoints",copy);}}
     }
     cJSON_ArrayForEach(p,cJSON_GetObjectItemCaseSensitive(j,"PeersChangedPatch")){
         cJSON *old=(cJSON*)find_peer_id(initial,cJSON_GetObjectItemCaseSensitive(p,"NodeID"));
+        update_presence(old,cJSON_GetObjectItemCaseSensitive(p,"Online"));
         const cJSON *e=cJSON_GetObjectItemCaseSensitive(p,"Endpoints");
         if(old&&cJSON_IsArray(e)){cJSON *copy=cJSON_Duplicate(e,1);if(copy){cJSON_DeleteItemFromObjectCaseSensitive(old,"Endpoints");cJSON_AddItemToObject(old,"Endpoints",copy);}}
     }

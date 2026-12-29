@@ -1,6 +1,6 @@
 """Check the two packages and both embedded code page hash tables."""
 import hashlib, plistlib, struct, subprocess, tarfile, io, zipfile, pathlib
-base=pathlib.Path(__file__).resolve().parents[1]/'dist'/'LegacyTail-GUI-0.6.5-alpha'
+base=pathlib.Path(__file__).resolve().parents[1]/'dist'/'LegacyTail-GUI-0.6.6-alpha'
 deb=subprocess.check_output(['dpkg-deb','--fsys-tarfile',str(base)+'.deb'])
 with tarfile.open(fileobj=io.BytesIO(deb)) as t, zipfile.ZipFile(str(base)+'.ipa') as z:
     files={'LegacyTail','Icon.png','Icon@2x.png','Info.plist'}

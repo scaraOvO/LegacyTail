@@ -62,7 +62,7 @@ int main(int argc,char **argv){
         return enroll();
     }
     if(!strcmp(argv[1],"strict"))return confirm(CFSTR("恢复所有 DERP 中继的 TLS 证书验证？"),CFSTR("恢复验证"),30)?0:2;
-    if(!strcmp(argv[1],"test"))return confirm(CFSTR("仅对控制端标记的测试中继跳过证书验证？可能连接到冒充的中继。该设置重启后仍生效。若非本人操作，请取消。"),CFSTR("允许测试"),30)?0:2;
+    if(!strcmp(argv[1],"test"))return confirm(CFSTR("关闭 DERP TLS 强制验证？仅控制端指定的中继可跳过验证。可能连接到冒充的中继。该设置重启后仍生效。若非本人操作，请取消。"),CFSTR("确认关闭"),30)?0:2;
     if(!strcmp(argv[1],"on"))return confirm(CFSTR("允许 LegacyTail 在每次开机时自动连接 VPN？"),CFSTR("开启"),30)?0:2;
     if(!strcmp(argv[1],"off"))return confirm(CFSTR("关闭 LegacyTail 的开机自动连接？"),CFSTR("关闭"),30)?0:2;
     return 1;

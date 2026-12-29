@@ -23,7 +23,8 @@ bool wireguard_is_under_load(void){return false;}
 LegacyDerp *legacy_derp_open(const char*h,const char*d,const char*c,const char*p,int i,int r,int port,const uint8_t*pk,const uint8_t*rk,const unsigned char*ca,size_t n){return NULL;}
 void legacy_derp_close(LegacyDerp*d){}
 int legacy_derp_failed(LegacyDerp*d){return 0;}
-int legacy_derp_send_to(LegacyDerp*d,const uint8_t*peer,const void*packet,size_t n){relayed++;return 0;}
+static uint8_t captured[256];static size_t captured_len;
+int legacy_derp_send_to(LegacyDerp*d,const uint8_t*peer,const void*packet,size_t n){if(n<=sizeof captured){memcpy(captured,packet,n);captured_len=n;}relayed++;return 0;}
 int legacy_tun_send_any(int fd,const uint8_t *p,size_t n){delivered++;return 0;}
 static struct sockaddr_in socket_address(int fd){
     struct sockaddr_in a;socklen_t sz=sizeof(a);assert(getsockname(fd,(struct sockaddr*)&a,&sz)==0);

@@ -122,3 +122,18 @@ existing persistent test flag. Normal relays still require verification.
 Only coordinator-marked InsecureForTests relays without custom pins or CA
 files can use the test exception. The GUI refreshes events once per second
 while visible and provides pause/resume. Physical iOS 6 behavior is untested.
+
+## 0.6.6 peer list and DISCO ping
+
+PEERS returns address, name, owner, online (nullable) and canPing. The controller
+uses private inherited pipes to receive a maximum of 256 visible Tailnet IPv4
+records per map from the supervised mesh. The GUI groups by display name
+(falling back to login name). Other processes with mobile socket access can
+also see these fields. No device metadata is kept on disk by the controller.
+
+PING followed by a space and an exact listed IPv4 address is accepted only
+while ready, with one request in flight and at most one per second. The
+child checks the installed route and DISCO key again. STATUS provides
+pingIP, pingID and pingResult. An empty result means pending. Only a matching
+authenticated DISCO Pong within six seconds counts. The controller times
+out at 6.5 seconds. Tests in tests/run_peer_ui.sh use a simulated relay.

@@ -31,6 +31,19 @@ int main(void){
     assert(auth_required);
     assert(json_status(out,sizeof(out),0,0,"Invalid command")>0);
     assert(strstr(out,"\"ok\":false"));
+    int rp[2],qp[2];assert(!pipe(rp)&&!pipe(qp));
+    report_fd=rp[0];query_fd=qp[1];assert(!nonblock(report_fd));
+    LTReport row={.ip={100,64,0,7},.online=1,.can_ping=1,.host="laptop",.owner="Example"};
+    assert(write(rp[1],&row,sizeof row)==sizeof row);read_reports();
+    assert(json_status(out,sizeof out,1,1,NULL)>0 && strstr(out,"\"owner\":\"Example\"") && strstr(out,"\"online\":true"));
+    ready=1;assert(queue_ping("100.64.0.8"));assert(!queue_ping("100.64.0.7"));
+    LTProbe q;assert(read(qp[0],&q,sizeof q)==sizeof q && !memcmp(q.ip,row.ip,4));
+    row.token=q.token;row.result=1;row.ms=18;
+    assert(write(rp[1],&row,sizeof row)==sizeof row);read_reports();
+    assert(strstr(ping_result,"18 ms") && !probe_deadline);
+    next_probe=0;assert(!queue_ping("100.64.0.7"));probe_deadline=1;read_reports();
+    assert(!strcmp(ping_result,"请求超时"));close_reports();close(rp[1]);close(qp[0]);
+    puts("PASS metadata pipe, node selection, response, timeout");
     puts("service unit: readiness, peer observations, reconnect clearing, stop state, authorization status passed");
     return 0;
 }

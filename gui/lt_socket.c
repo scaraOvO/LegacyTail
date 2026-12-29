@@ -1,5 +1,6 @@
 #include "lt_socket.h"
 #include <errno.h>
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
@@ -28,8 +29,10 @@ int lt_request(const char *path, const char *command, char *out, size_t cap, cha
     const char *stage="检查服务"; int fd = -1, rc = -1; size_t written = 0, used = 0;
     int64_t deadline = millis() + 4000;
     struct sockaddr_un a; struct stat st;
+    struct in_addr target;
+    int ping=command && !strncmp(command,"PING ",5) && strlen(command)<21 && inet_pton(AF_INET,command+5,&target)==1 && (ntohl(target.s_addr)>>22)==0x191;
     if (!path || !command || cap < 2 || ec < 1 || strlen(path) >= sizeof(a.sun_path) ||
-        (strcmp(command,"LOGS") && strcmp(command,"TLS STRICT") && strcmp(command,"TLS TEST") && strcmp(command,"LOGIN") && strcmp(command,"ASK ON") && strcmp(command,"ASK OFF") && strcmp(command,"STATUS") && strcmp(command,"START") && strcmp(command,"STOP") && strcmp(command,"PEERS"))) { errno = EINVAL; goto done; }
+        (!ping && strcmp(command,"LOGS") && strcmp(command,"TLS STRICT") && strcmp(command,"TLS TEST") && strcmp(command,"LOGIN") && strcmp(command,"ASK ON") && strcmp(command,"ASK OFF") && strcmp(command,"STATUS") && strcmp(command,"START") && strcmp(command,"STOP") && strcmp(command,"PEERS"))) { errno = EINVAL; goto done; }
     if (lstat(path,&st)) goto done;
     if (!S_ISSOCK(st.st_mode)) { errno = EINVAL; goto done; }
 #ifdef __APPLE__
@@ -57,7 +60,7 @@ int lt_request(const char *path, const char *command, char *out, size_t cap, cha
     { uid_t uid; gid_t gid; if (getpeereid(fd,&uid,&gid) || uid != 0) { errno = EACCES; goto done; } }
 #endif
     stage="发送请求";
-    char request[16]; int length = snprintf(request,sizeof(request),"%s\n",command);
+    char request[24]; int length = snprintf(request,sizeof(request),"%s\n",command);
     while (written < (size_t)length) {
         if (wait_io(fd,POLLOUT,deadline)) goto done;
 #ifdef MSG_NOSIGNAL
