@@ -23,6 +23,7 @@ CONTROL
 install -m 755 dist/legacytail-armv7 "$stage/usr/bin/legacytail"
 # Fixed root controller and local CLI (no network start on a fresh install).
 install -m 755 dist/legacytaild "$stage/usr/bin/legacytaild"
+install -m 700 dist/legacytail-approval "$stage/usr/bin/legacytail-approval"
 install -m 755 dist/legacytailctl "$stage/usr/bin/legacytailctl"
 mkdir -p "$stage/Library/LaunchDaemons"
 install -m 644 packaging/Library/LaunchDaemons/com.legacytail.service.plist "$stage/Library/LaunchDaemons/"

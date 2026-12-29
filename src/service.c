@@ -215,12 +215,57 @@ static int principal(int fd, uid_t *uid) {
     (void)gid;
     return *uid==OWNER_UID||*uid==mobile_uid?0:-1;
 }
+// Mobile may request a system prompt. Only the fixed root helper's explicit
+// alternate-button result can approve a change. No URL enters the socket.
+static pid_t prompt_pid=-1;
+static int prompt_mode;
+static unsigned long long next_prompt;
+static const char *notice="";
+static const char *request_prompt(int fd,int mode){
+    if(prompt_pid>0 || now_ms()<next_prompt)return "Please wait";
+    if(!mode && (child>0 || desired))return "Disconnect first";
+    if(mode==1 && !identity_ok())return "Sign in first";
+    next_prompt=now_ms()+8000;
+    pid_t p=fork();
+    if(p<0)return "Cannot open confirmation";
+    if(!p){
+        close(fd);close(listener);close(lockfd);
+        if(logs>=0)close(logs);
+        int nullfd=open("/dev/null",O_RDWR);
+        if(nullfd<0)_exit(1);
+        for(int i=0;i<3;i++)if(dup2(nullfd,i)<0)_exit(1);
+        if(nullfd>2)close(nullfd);
+        char *args[]={"/usr/bin/legacytail-approval",mode==0?"login":mode==1?"on":"off",NULL};
+        char *env[]={"PATH=/usr/bin:/bin","HOME=/var/root",NULL};
+        alarm(280);
+        execve(args[0],args,env);_exit(1);
+    }
+    prompt_pid=p;prompt_mode=mode;notice="请按系统提示确认，若未出现弹窗请稍后重试";
+    return NULL;
+}
+static void reap_prompt(void){
+    if(prompt_pid<=0)return;
+    int status=0;
+    pid_t p=waitpid(prompt_pid,&status,WNOHANG);
+    if(p<=0)return;
+    prompt_pid=-1;
+    int rc=WIFEXITED(status)?WEXITSTATUS(status):1;
+    if(rc==2)notice="已取消或系统确认不可用";
+    else if(rc==3)notice="请打开连接开关以验证授权";
+    else if(rc)notice="操作失败，请检查网络和系统时间后重试";
+    else if(!prompt_mode)notice="已授权，请打开连接开关";
+    else if(set_marker(LT_AUTOSTART,prompt_mode==1))notice="无法保存开机设置";
+    else {autostart=prompt_mode==1;notice="";}
+}
+
 static int json_status(char *out,size_t cap,int ok,int include_peers,const char *err) {
     /* Strings inserted below are fixed literals or validated IPv4 addresses;
        no control-server log text, key data or authorization URLs are exposed. */
     int n=snprintf(out,cap,"{\"ok\":%s,\"state\":\"%s\",\"pid\":%ld,\"address\":\"%s\",\"message\":\"%s\",\"autostart\":%s,\"insecureDerp\":%s",
         ok?"true":"false",state,(long)(child>0?child:0),address,err?err:message,
         autostart?"true":"false",insecure?"true":"false");
+    if(n<0||(size_t)n>=cap)return -1;
+    n+=snprintf(out+n,cap-n,",\"pending\":%s,\"identity\":%s,\"notice\":\"%s\"",prompt_pid>0?"true":"false",identity_ok()?"true":"false",notice);
     if(n<0||(size_t)n>=cap)return -1;
     if(include_peers){
         n+=snprintf(out+n,cap-n,",\"peers\":[");
@@ -262,7 +307,13 @@ static void client(int fd) {
     if(recv_command(fd,cmd,sizeof(cmd))){ok=0;err="Invalid command";}
     else if(!strcmp(cmd,"STATUS")){}
     else if(!strcmp(cmd,"PEERS")){include=1;}
+    else if(!strcmp(cmd,"LOGIN") || !strcmp(cmd,"ASK ON") || !strcmp(cmd,"ASK OFF")){
+        err=request_prompt(fd,!strcmp(cmd,"LOGIN")?0:!strcmp(cmd,"ASK ON")?1:2);
+        ok=err==NULL;
+    }
+    else if(!strcmp(cmd,"START") && prompt_pid>0 && !prompt_mode){ok=0;err="Login pending";}
     else if(!strcmp(cmd,"START")){
+        notice="";
         if(stopping){ok=0;err="Wait for stop to finish";}
         else if(!identity_ok()){ok=0;err="Register or migrate the root identity first";}
         else if(!desired){desired=1;backoff=1;next_start=0;tick();if(!desired){ok=0;err=message;}}
@@ -315,12 +366,13 @@ int main(void) {
     if(socket_setup()){perror("Cannot create secure control socket");return 1;}
     autostart=marker(LT_AUTOSTART);insecure=marker(LT_INSECURE);desired=autostart;
     while(!dying){
-        tick();
+        reap_prompt();tick();
         struct pollfd f={listener,POLLIN,0};
         if(poll(&f,1,200)>0&&(f.revents&POLLIN)){
             int fd=accept(listener,NULL,NULL);if(fd>=0){client(fd);close(fd);}
         }
     }
+    if(prompt_pid>0)kill(prompt_pid,SIGTERM);
     stop_child();
     while(child>0){tick();usleep(50000);}
     close(listener);unlink(LT_SOCKET);close(lockfd);return 0;

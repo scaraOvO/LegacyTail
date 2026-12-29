@@ -13,6 +13,8 @@ mkdir -p dist
     "$MBEDTLS/library/libmbedtls.a" "$MBEDTLS/library/libmbedx509.a" "$MBEDTLS/library/libmbedcrypto.a" -framework CoreFoundation -lm -o dist/legacytail-armv7
 "$TOOLCHAIN/ldid" -S dist/legacytail-armv7
 file dist/legacytail-armv7
+"$TOOLCHAIN/clang" -target armv7-apple-ios6.0 -isysroot "$SDK" -B"$TOOLCHAIN" -D_DARWIN_C_SOURCE -Iinclude -Os -std=c99 src/approval.c -framework CoreFoundation -o dist/legacytail-approval
+"$TOOLCHAIN/ldid" -S dist/legacytail-approval
 for tool in legacytaild legacytailctl; do
     src=src/service.c
     [ "$tool" = legacytaild ] || src=src/service_ctl.c

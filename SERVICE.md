@@ -94,3 +94,13 @@ real CLI operations, retry, migration, permission checks, TLS isolation and
 autostart. Run on a host that allows local Unix sockets. Cross-build via
 `build-ios.sh` and install only the resulting signed ARMv7 executables.
 Physical-device launchd operation remains unverified for this version.
+
+## 0.6.2 graphical requests
+
+LOGIN, ASK ON and ASK OFF request a separate root confirmation dialog.
+Only the fixed helper's successful approval permits a persistent change.
+All mobile processes with socket access can request prompts (one active at a
+time, at least eight seconds between launches). Reject unexpected requests.
+Login links are displayed by the helper only, never returned to the app.
+Status adds pending, identity (local file present, not proof of authorization)
+and notice. The original privileged commands remain root-only.

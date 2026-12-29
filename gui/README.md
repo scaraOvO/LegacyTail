@@ -1,14 +1,9 @@
-# LegacyTail UIKit 0.6.1 alpha
+# LegacyTail 0.6.2 alpha · iOS 6 ARMv7
 
-Install [LegacyTail 0.6.0](https://github.com/scaraOvO/LegacyTail/releases/tag/v0.6.0) first as root with `dpkg -i LegacyTail_0.6.0_iphoneos-arm.deb`. Check `legacytailctl status`. Choose one GUI package on jailbroken iOS 6.
+Use **LegacyTail-Full-0.6.2-alpha.deb** in a jailbreak package installer such as iFile. Remove any separately installed GUI first. Tap Install, then respring if needed. This single package upgrades the service and includes the UIKit app, network client, controller and confirmation helper. An IPA alone lacks the required root service.
 
-* Recommended for socket access: as root run `dpkg -i LegacyTail-GUI-0.6.1-alpha.deb`. Run `uicache` as mobile and respring. This puts the app in /Applications without setuid.
-* Alternatively install LegacyTail-GUI-0.6.1-alpha.ipa with an iOS 6 jailbreak installer supporting ad hoc signatures. If the CLI works but the app reports unavailable, remove the IPA and use the GUI deb. Do not loosen socket permissions.
+打开 LegacyTail，点「登录 Tailscale」，确认系统提示。在可信设备的浏览器打开弹窗中的私人链接，授权后点「已批准」，打开「连接」。已有身份可以直接尝试连接。开机自动连接需要另行点按系统确认。请勿分享授权链接。若未见系统弹窗或提示失败，设置不会更改。
 
-Open Setup. Unless already enrolled, run `legacytail register /var/root/legacytail.keys` in a root terminal and open the private approval link on a trusted modern browser. See [SERVICE.md](../SERVICE.md) for migration. Stop any foreground tunnel before turning VPN on. Boot preferences are read-only here. Use `legacytailctl autostart-on` or `legacytailctl autostart-off` as root. Stop affects only the current session.
+Only the fixed root helper handles login output. It accepts a short official login.tailscale.com/a/ URL and displays it in a system alert for manual entry elsewhere. Do not approve unsolicited prompts. Other mobile processes can request a prompt. System alerts rely on private iOS APIs and have not been verified on physical iOS 6. The app uses the original root-owned socket and never runs a shell.
 
-The app uses the mobile account and checks root ownership, socket mode 0660 and peer UID. Other mobile processes with socket access can also start/stop and view addresses. PEERS supplies status and observed addresses/routes every four seconds while active. Connected means tunnel and relay ready. No credentials, shell invocation or TLS overrides in the app.
-
-## Build and verify
-
-Set absolute TOOLCHAIN and SDK as in [BUILD.md](../BUILD.md), including the SDK libc stub correction for _strcmp. Run `gui/package.sh` then `python3 gui/verify.py` from the repository root with zip and modern dpkg-deb. Outputs are in dist. Verification covers architecture, minimum OS, entry command, matching bundle files and executable page hashes. Run `python3 gui/test_socket.py` on a host permitting Unix sockets. Physical launch, layout, launchd, sandbox access and live tunnel operation remain unverified.
+For developers, set TOOLCHAIN and SDK as in BUILD.md. Run `gui/full.sh /path/to/LegacyTail_0.6.0_iphoneos-arm.deb` with the pinned original release package, then `python3 gui/verify.py` and `tests/approval.sh`. The latter simulates helper results. SpringBoard installation, alerts, authentication, Unix socket access and tunnel operation need physical verification.
